@@ -1,0 +1,556 @@
+/**
+ * Offline acceptance & unit test suite for `dsh-progress-board-pro` (v2.0).
+ *
+ * Runs with any Node.js >= 18 (zero dependencies):
+ * 1. Evaluates `client.js` against a minimal React/hook shim and asserts
+ *    registration, error boundary + recovery, smart step summarization,
+ *    executive summary, smart single-step mode, redesigned sidebar workbench,
+ *    filters, inspector, parallel/blocked/interrupted states, chat multi-round
+ *    history recovery, JSON export, keyboard navigation, and dynamic stability.
+ * 2. Tests the Host-side progress guard in `index.js` (mid-turn nudge,
+ *    turn-end auto-completion, and every safety boundary).
+ *
+ *   node test/board.test.cjs
+ */
+const fs = require('node:fs')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
+
+const source = path.join(__dirname, '..', 'client.js')
+const code = fs.readFileSync(source, 'utf8')
+
+let failures = 0
+function check(name, condition, detail) {
+  if (condition) {
+    console.log(`  ok   ${name}`)
+    return
+  }
+  failures += 1
+  console.log(`  FAIL ${name}${detail === undefined ? '' : ` -> ${JSON.stringify(detail)}`}`)
+}
+
+// --- React shim -----------------------------------------------------------
+let loaded = null
+const effects = []
+const cache = new Map()
+let cursor = 0
+class Component {
+  constructor(props) { this.props = props; this.state = {} }
+  setState(next) { this.state = { ...this.state, ...(typeof next === 'function' ? next(this.state) : next) } }
+}
+const React = {
+  Component,
+  createElement(type, props, ...children) { return { $$el: true, type, props: props || {}, children } },
+  useState(initial) {
+    const slot = cursor++
+    if (!cache.has(slot)) cache.set(slot, typeof initial === 'function' ? initial() : initial)
+    return [cache.get(slot), (next) => { cache.set(slot, typeof next === 'function' ? next(cache.get(slot)) : next) }]
+  },
+  useRef(initial) {
+    const slot = 'ref' + cursor++
+    if (!cache.has(slot)) cache.set(slot, { current: initial })
+    return cache.get(slot)
+  },
+  useEffect(fn) { effects.push(fn) },
+}
+globalThis.localStorage = {
+  data: new Map(),
+  getItem(key) { return this.data.has(key) ? this.data.get(key) : null },
+  setItem(key, value) { this.data.set(key, String(value)) },
+  removeItem(key) { this.data.delete(key) },
+}
+
+new Function('window', 'require', code)({ __ModuleLoader__: { load(definition) { loaded = definition } } })
+const mod = loaded.factory((name) => {
+  if (name === 'react') return React
+  throw new Error('unexpected require: ' + name)
+})
+
+// --- helpers --------------------------------------------------------------
+function render(Component_, props, keepState = false) {
+  cursor = 0
+  if (!keepState) cache.clear()
+  effects.length = 0
+  const tree = Component_(props)
+  for (const effect of effects) effect()
+  return tree
+}
+function flatten(node, out) {
+  if (node === null || node === undefined || node === false) return
+  if (Array.isArray(node)) { node.forEach((child) => flatten(child, out)); return }
+  if (node && node.$$el) { node.children.forEach((child) => flatten(child, out)); return }
+  out.push(node)
+}
+function texts(node) {
+  if (!node) return []
+  const out = []
+  flatten(node, out)
+  return out.filter((value) => typeof value === 'string' && !value.includes('.pb-root') && !value.startsWith('\n'))
+}
+function find(node, className) {
+  let hit = null
+  const walk = (current) => {
+    if (hit || !current) return
+    if (Array.isArray(current)) { current.forEach(walk); return }
+    if (!current.$$el) return
+    if (current.props.className === className) { hit = current; return }
+    current.children.forEach(walk)
+  }
+  walk(node)
+  return hit
+}
+function findAll(node, predicate, out = []) {
+  if (!node) return out
+  if (Array.isArray(node)) { node.forEach((c) => findAll(c, predicate, out)); return out }
+  if (!node.$$el) return out
+  if (predicate(node)) out.push(node)
+  node.children.forEach((c) => findAll(c, predicate, out))
+  return out
+}
+
+const TASK = '优化 NMIT-H1 报告模板与规范'
+const plan = [
+  { content: '定位 20 分钟延迟', status: 'completed' },
+  { content: TASK, status: 'in_progress' },
+  { content: '复测并交付', status: 'pending' },
+]
+const chat = {
+  nodes: {
+    values: () => [{
+      kind: 'tool-call',
+      anchorSeq: 3,
+      data: { root: { kind: 'tool-result', name: 'todo_write', call: { name: 'todo_write', argsRaw: JSON.stringify({ todos: plan }) }, args: {} } },
+    }],
+  },
+  legacy: { partial: null },
+}
+const noChat = { nodes: { values: () => [] }, legacy: { partial: null } }
+const base = {
+  t: (key) => 'T(' + key + ')',
+  sessionId: 'test-session',
+  useProjection: (key) => (key === 'todos' ? plan : undefined),
+  useSession: (selector) => selector({ running: true }),
+  useChat: (selector) => selector(chat),
+}
+
+// --- registration ---------------------------------------------------------
+const registrations = []
+mod.apply({
+  effect(fn) { const disposable = fn(); return () => { if (typeof disposable === 'function') disposable() } },
+  locale: { register() { return () => {} }, getLocale() { return { active: 'zh', locales: [], revision: 1 } } },
+  slots: { inject(key, callback) { callback() }, register(options, C) { registrations.push({ options, C }) } },
+})
+const cell = registrations[0].options
+
+console.log('registration')
+check('one entry registered', registrations.length === 1)
+check('occupies the shipped todo cell', cell.id === 'todo', cell.id)
+check('declares its locale namespace', cell.locale === 'progress-board', cell.locale)
+check('label is Chinese for a Chinese reader', cell.label() === '工作进度', cell.label())
+
+// --- error boundary -------------------------------------------------------
+console.log('error boundary')
+delete globalThis.navigator
+const entry = registrations[0].C(base)
+const boundaryProps = { children: entry.children[0], sessionKey: 'test-session' }
+const instance = new entry.type(boundaryProps)
+check('registered entry wraps the board in a class boundary', entry.type.prototype instanceof Component)
+check('boundary defines getDerivedStateFromError', typeof entry.type.getDerivedStateFromError === 'function')
+check('healthy board renders its child', instance.render() === boundaryProps.children)
+instance.state = { failed: true, detail: '', sessionKey: 'test-session' }
+const fallback = instance.render()
+check('failed board states the failure and offers retry', texts(fallback).join('|') === '工作进度|进度面板异常|重试', texts(fallback))
+const retryBtn = find(fallback, 'pb-retry')
+check('retry button resets error boundary', retryBtn !== null && (retryBtn.props.onClick(), instance.state.failed === false))
+
+// --- smart step summarization ---------------------------------------------
+console.log('step summarization')
+const s1 = mod.summarizeStep({ content: '1. 定位 20 分钟延迟：检查 websocket 心跳与断连重试逻辑', status: 'in_progress' }, 0)
+check('strips leading numbering and splits headline/detail', s1.title === '定位 20 分钟延迟' && s1.detail === '检查 websocket 心跳与断连重试逻辑', s1)
+check('detects analyze phase', s1.phaseKey === 'analyze', s1.phaseKey)
+
+const s2 = mod.summarizeStep({ content: 'Step 2: 更新样式规范（含深色模式变量与窄栏适配）', status: 'pending' }, 1)
+check('splits parenthetical detail cleanly', s2.title === '更新样式规范' && s2.detail === '含深色模式变量与窄栏适配', s2)
+
+const s3 = mod.summarizeStep({ content: TASK, status: 'in_progress' }, 1)
+check('preserves short clean task intact', s3.title === TASK && s3.detail === '', s3)
+
+const s4 = mod.summarizeStep({ content: '⚠️ 接口 500 阻塞：等待鉴权修复', status: 'in_progress' }, 2)
+check('detects blocked/flagged step marker', s4.flagged === true, s4)
+
+check('normalizes status aliases safely',
+  mod.normalizeStatus('done') === 'completed' &&
+  mod.normalizeStatus('running') === 'in_progress' &&
+  mod.normalizeStatus('in-progress') === 'in_progress' &&
+  mod.normalizeStatus('todo') === 'pending')
+
+// --- board states ---------------------------------------------------------
+console.log('board')
+const board = render(entry.children[0].type, entry.children[0].props)
+const rowTexts = texts(find(board, 'pb-steps'))
+check('plan rows are rendered', rowTexts.length === 9, rowTexts.length)
+check('rows are numbered', ['1', '2', '3'].every((n) => rowTexts.includes(n)), rowTexts)
+check('summary line is the task name alone', JSON.stringify(texts(find(board, 'pb-note-body'))) === JSON.stringify([TASK]), texts(find(board, 'pb-note-body')))
+check('no tool names leak into the board', !texts(board).some((value) => value.startsWith('执行命令') || value.startsWith('修改文件')))
+check('progress bar reports counts', find(board, 'pb-bar').props['aria-valuetext'] === '1/3 · 已完成', find(board, 'pb-bar').props['aria-valuetext'])
+
+const idle = render(entry.children[0].type, { ...entry.children[0].props, useSession: (s) => s({ running: false }) })
+check('idle turn says so', JSON.stringify(texts(find(idle, 'pb-note-body'))) === JSON.stringify(['本轮暂无进行中的动作']), texts(find(idle, 'pb-note-body')))
+
+const allDoneDock = render(entry.children[0].type, {
+  ...entry.children[0].props,
+  useProjection: () => plan.map(it => ({ ...it, status: 'completed' })),
+  useSession: (s) => s({ running: false }),
+})
+check('all-done dock reports completion instead of idle', texts(find(allDoneDock, 'pb-note-body')).join('').includes('全部 3 项任务已完成'), texts(find(allDoneDock, 'pb-note-body')))
+
+const reopened = render(entry.children[0].type, { ...entry.children[0].props, useProjection: () => null })
+check('outline is recovered from the conversation', texts(find(reopened, 'pb-steps')).length === 9, texts(find(reopened, 'pb-steps')).length)
+check('recovered outline is marked as previous', find(reopened, 'pb-stale') !== null)
+
+const quiet = render(entry.children[0].type, { ...entry.children[0].props, sessionId: 'blank-store', useProjection: () => null, useSession: (s) => s({ running: false }), useChat: (s) => s(noChat) })
+check('empty session keeps one compact row', quiet.props.className.indexOf('pb-quiet') >= 0, quiet.props.className)
+
+const blank = render(entry.children[0].type, { ...entry.children[0].props, sessionId: 'new-session', useProjection: () => null, useSession: (s) => s({ running: false, blank: true }), useChat: (s) => s(noChat) })
+check('brand-new session stays clean', blank === null)
+
+// --- copy action ----------------------------------------------------------
+console.log('copy')
+const copyButton = find(board, 'pb-copy')
+check('copy control exists beside the header', copyButton !== null)
+check('copy control is labelled', copyButton && copyButton.props['aria-label'] === '复制大纲', copyButton && copyButton.props['aria-label'])
+let threw = false
+try { copyButton.props.onClick() } catch { threw = true }
+check('copy is a no-op without a clipboard', threw === false)
+let copied = null
+globalThis.navigator = { clipboard: { writeText(value) { copied = value; return Promise.resolve() } } }
+copyButton.props.onClick()
+check('copy writes a numbered checklist', copied === '1. [x] 定位 20 分钟延迟\n2. [ ] 优化 NMIT-H1 报告模板与规范 (进行中)\n3. [ ] 复测并交付', copied)
+
+// --- sidebar panel --------------------------------------------------------
+console.log('sidebar panel')
+const tabDefinitions = []
+const navCalls = []
+const secondRegistrations = []
+mod.apply({
+  effect(fn) { const disposable = fn(); return () => { if (typeof disposable === 'function') disposable() } },
+  locale: { register() { return () => {} }, getLocale() { return { active: 'zh', locales: [], revision: 1 } } },
+  inject(deps, callback) {
+    callback({
+      sidebarRightTabs: { register(definition) { tabDefinitions.push(definition); return () => {} } },
+      sidebarRight: { openTab(kind) { navCalls.push(kind) } },
+      effect(fn) { const disposable = fn(); return () => { if (typeof disposable === 'function') disposable() } },
+    })
+    return () => {}
+  },
+  slots: { inject(key, callback) { callback() }, register(options, C) { secondRegistrations.push({ options, C }) } },
+})
+const tabDefinition = tabDefinitions[0]
+check('tab type is registered', tabDefinition && tabDefinition.id === 'dsh-progress-board-pro/panel' && tabDefinition.kind === 'progress-board', tabDefinition)
+const guideEntry = tabDefinition.guide && tabDefinition.guide[0]
+check('guide entry has the required shape', Boolean(guideEntry) && typeof guideEntry.id === 'string' && typeof guideEntry.order === 'number' && typeof guideEntry.title === 'function' && typeof guideEntry.description === 'function', tabDefinition.guide)
+check('guide entry title is Chinese for a Chinese reader', guideEntry && guideEntry.title() === '工作进度', guideEntry && guideEntry.title())
+const bodyRegistration = secondRegistrations.find((entry) => entry.options.name === 'sidebar.right.pane.tab')
+check('panel body registers under the tab type id', bodyRegistration && bodyRegistration.options.key === tabDefinition.id)
+
+const panelOuter = bodyRegistration.C(base)
+const outerChild = panelOuter.children[0]
+const panelElement = outerChild && outerChild.type && outerChild.type.name === 'BoardBoundary'
+  ? outerChild.children[0]
+  : outerChild
+const panelBody = render(panelElement.type, panelElement.props)
+const panelTexts = texts(panelBody)
+check('panel lists every task', panelTexts.includes('定位 20 分钟延迟') && panelTexts.includes(TASK) && panelTexts.includes('复测并交付'), panelTexts)
+check('panel labels every status', panelTexts.some((value) => value.includes('已完成')) && panelTexts.some((value) => value.includes('进行中')))
+check('panel renders executive summary card', find(panelBody, 'pb-wp-exec-headline') !== null)
+check('panel renders 3-state KPI strip', findAll(panelBody, n => n.props.className === 'pb-wp-kpi').length === 3)
+check('panel renders focus & context relay (Done -> Now -> Next)',
+  find(panelBody, 'pb-wp-focus') !== null && findAll(panelBody, n => n.props.className === 'pb-wp-relay-item').length === 2)
+check('panel renders status filter pills for 3+ tasks', findAll(panelBody, n => n.props.className === 'pb-wp-filter').length === 4)
+
+const activeRow = findAll(panelBody, n => n.props['aria-current'] === 'step' || n.props['data-active'] === 'true')[0] || null
+check('panel marks the active task', activeRow !== null)
+
+// Test inline step inspector on click
+const stepRows = findAll(panelBody, n => n.props.className === 'pb-row pb-wp-step')
+stepRows[1].props.onClick()
+const panelExpanded = render(panelElement.type, panelElement.props, true)
+check('clicking a step opens inline step inspector', find(panelExpanded, 'pb-wp-inspector') !== null)
+
+// Test JSON snapshot export
+let jsonCopied = null
+globalThis.navigator = { clipboard: { writeText(value) { jsonCopied = value; return Promise.resolve() } } }
+const jsonBtn = findAll(panelBody, n => n.type === 'button' && n.props['aria-label'] === '复制 JSON 快照')[0]
+check('panel provides JSON snapshot export button', jsonBtn !== null && jsonBtn !== undefined)
+if (jsonBtn) jsonBtn.props.onClick()
+check('JSON snapshot is valid structured JSON', (() => {
+  try {
+    const obj = JSON.parse(jsonCopied)
+    return obj && obj.version === '2.0.0' && obj.metrics && obj.metrics.total === 3 && obj.steps.length === 3
+  } catch { return false }
+})())
+
+// Test parallel active steps + blocked marker + interrupted turn
+const parallelPlan = [
+  { content: '定位延迟', status: 'completed' },
+  { content: '排查前端渲染', status: 'in_progress' },
+  { content: '⚠️ 排查后端超时：接口返回 504', status: 'in_progress' },
+]
+const parallelPanel = render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: 'parallel-session',
+  useProjection: () => parallelPlan,
+  useSession: s => s({ running: true }),
+})
+check('highlights all parallel active steps',
+  findAll(parallelPanel, n => n.props.className === 'pb-row pb-wp-step' && n.props['data-active'] === 'true').length === 2)
+check('flags blocked step with attention pill', find(parallelPanel, 'pb-wp-flag-pill') !== null)
+check('focus card announces parallel active count', texts(find(parallelPanel, 'pb-wp-focus')).join(' ').includes('并行执行 · 2 项任务进行中'))
+
+const interruptedPanel = render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: 'interrupted-session',
+  useProjection: () => parallelPlan,
+  useSession: s => s({ running: false }),
+})
+check('detects interrupted turn when inactive with in_progress steps',
+  interruptedPanel.props['data-state'] === 'paused' && find(interruptedPanel, 'pb-wp-note pb-wp-note-warn') !== null)
+
+const dockRegistration = secondRegistrations.find((entry) => entry.options.name === 'conversation.input.dock')
+check('composer board registers alongside the sidebar entry', dockRegistration !== undefined)
+
+// --- smart single-step adaptive mode --------------------------------------
+console.log('single-step adaptive mode')
+const implicitSinglePanel = render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: 'simple-implicit',
+  useProjection: () => null,
+  useSession: s => s({ running: true, blank: false }),
+  useChat: s => s({
+    nodes: {
+      values: () => [{ kind: 'user', anchorSeq: 1, text: '帮我把这段 JSON 格式化一下' }],
+    },
+  }),
+})
+check('implicit simple running task switches to single-step mode (not empty state)',
+  implicitSinglePanel.props['data-mode'] === 'single' && find(implicitSinglePanel, 'pb-wp-single') !== null && find(implicitSinglePanel, 'pb-wp-empty') === null)
+check('extracts safe user cue as single-step title',
+  texts(find(implicitSinglePanel, 'pb-wp-single')).some(v => v.includes('帮我把这段 JSON 格式化一下')))
+
+// Explicit 1-step todo_write switches to single-step focus card
+const explicitSinglePanel = render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: 'simple-explicit',
+  useProjection: () => [{ content: '检查当前分支 git status', status: 'in_progress' }],
+  useSession: s => s({ running: true }),
+  useChat: s => s(noChat),
+})
+check('1-item todo_write uses single-step focus layout',
+  explicitSinglePanel.props['data-mode'] === 'single' && find(explicitSinglePanel, 'pb-wp-single') !== null)
+
+// New simple user turn after an earlier multi-step round switches cleanly to single-step mode
+const afterOldRoundChat = {
+  nodes: {
+    values: () => [
+      { kind: 'tool-call', anchorSeq: 2, data: { root: { name: 'todo_write', argsRaw: JSON.stringify({ todos: plan }) } } },
+      { kind: 'user', anchorSeq: 5, text: '解释一下什么是闭包' },
+    ],
+  },
+}
+const newSimpleAfterOld = render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: 'after-old-round',
+  useProjection: () => null,
+  useSession: s => s({ running: true }),
+  useChat: s => s(afterOldRoundChat),
+})
+check('new simple turn after old plan switches to single-step instead of showing stale old plan',
+  newSimpleAfterOld.props['data-mode'] === 'single' && find(newSimpleAfterOld, 'pb-wp-single') !== null)
+
+// --- dynamic stability (anti-flicker + session isolation) -----------------
+console.log('dynamic stability')
+// Start running with plan, then simulate a transient null projection frame while still running
+render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: 'flicker-test',
+  useProjection: () => plan,
+  useSession: s => s({ running: true }),
+  useChat: s => s(noChat),
+}, false)
+const afterTransientNull = render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: 'flicker-test',
+  useProjection: () => null,
+  useSession: s => s({ running: true }),
+  useChat: s => s(noChat),
+}, true)
+check('anti-flicker buffer holds live plan across transient null projection',
+  afterTransientNull.props['data-mode'] === 'multi' && afterTransientNull.props['data-stale'] === 'false')
+
+// --- history --------------------------------------------------------------
+console.log('history')
+function storedHistory(sessionId) {
+  const raw = globalThis.localStorage.getItem('dsh.progress-board.history.' + sessionId)
+  return raw === null ? [] : JSON.parse(raw)
+}
+const dockProps = entry.children[0].props
+const roundOne = [{ content: '第一轮甲', status: 'completed' }]
+const roundTwo = [{ content: '第二轮乙', status: 'in_progress' }]
+render(entry.children[0].type, { ...dockProps, sessionId: 'hist-a', useProjection: () => roundOne })
+render(entry.children[0].type, { ...dockProps, sessionId: 'hist-a', useProjection: () => roundTwo })
+const archived = storedHistory('hist-a')
+check('the round a new plan replaced is archived', archived.length === 1 && archived[0].items[0].content === '第一轮甲', archived)
+check('the archived round keeps its statuses', archived[0] && archived[0].items[0].status === 'completed', archived[0])
+
+for (let round = 1; round <= 6; round += 1) {
+  render(entry.children[0].type, { ...dockProps, sessionId: 'hist-b', useProjection: () => [{ content: '轮次' + round, status: 'pending' }] })
+}
+const capped = storedHistory('hist-b')
+check('history keeps the newest five rounds', capped.length === 5, capped.length)
+check('history is newest first', capped.map((round) => round.items[0].content).join(',') === '轮次5,轮次4,轮次3,轮次2,轮次1', capped.map((round) => round.items[0].content))
+
+// Multi-round recovery from chat snapshot (survives DSH port restart)
+const multiRoundChat = {
+  nodes: {
+    values: () => [
+      { kind: 'tool-call', anchorSeq: 1, data: { root: { name: 'todo_write', argsRaw: JSON.stringify({ todos: [{ content: '历史轮任务一', status: 'completed' }] }) } } },
+      { kind: 'tool-call', anchorSeq: 2, data: { root: { name: 'todo_write', argsRaw: JSON.stringify({ todos: plan }) } } },
+    ],
+  },
+}
+const recoveredHistoryPanel = render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: 'fresh-port-restart',
+  useProjection: () => plan,
+  useChat: s => s(multiRoundChat),
+})
+check('recovers prior rounds directly from chat history after port restart',
+  find(recoveredHistoryPanel, 'pb-wp-btn pb-wp-histbtn') !== null)
+
+globalThis.localStorage.setItem('dsh.progress-board.history.test-session', JSON.stringify([{ items: [{ content: '上一轮的旧任务', status: 'completed' }] }]))
+const panelWithHistory = render(panelElement.type, panelElement.props)
+const historyButton = find(panelWithHistory, 'pb-wp-btn pb-wp-histbtn')
+check('panel offers the history entry', historyButton !== null && historyButton.type === 'button', historyButton && historyButton.type)
+check('history entry carries the round count', historyButton !== null && texts(historyButton).join('').includes('1'), historyButton && texts(historyButton))
+check('history entry starts collapsed', historyButton !== null && historyButton.props['aria-expanded'] === 'false', historyButton && historyButton.props['aria-expanded'])
+let toggleThrew = false
+try { historyButton.props.onClick() } catch { toggleThrew = true }
+check('history toggle runs without throwing', toggleThrew === false)
+
+const panelOnly = (p, sessionId) => render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: sessionId || 'panel-only',
+  useProjection: () => p,
+  useChat: (selector) => selector(noChat),
+})
+panelOnly([{ content: '面板甲', status: 'pending' }])
+const panelStored = globalThis.localStorage.getItem('dsh.progress-board.plan.panel-only')
+check('panel keeps the plan it saw', panelStored !== null && JSON.parse(panelStored)[0].content === '面板甲', panelStored)
+panelOnly([{ content: '面板乙', status: 'pending' }])
+check('panel archives the round it replaced', storedHistory('panel-only').length === 1 && storedHistory('panel-only')[0].items[0].content === '面板甲', storedHistory('panel-only'))
+panelOnly([{ content: '面板乙', status: 'pending' }])
+check('rerendering the same plan archives nothing', storedHistory('panel-only').length === 1, storedHistory('panel-only'))
+panelOnly([{ content: '面板乙', status: 'completed' }])
+check('a status change is the same round', storedHistory('panel-only').length === 1, storedHistory('panel-only'))
+
+// --- keyboard -------------------------------------------------------------
+console.log('keyboard')
+const liveList = find(panelWithHistory, 'pb-wp-list')
+check('task list takes keyboard focus', liveList !== null && liveList.props.tabIndex === 0, liveList && liveList.props.tabIndex)
+check('task list handles arrow keys', liveList !== null && typeof liveList.props.onKeyDown === 'function')
+let keyThrew = false
+try {
+  for (const key of ['ArrowDown', 'ArrowUp', 'End', 'Home', ' ', 'Enter', 'Escape']) {
+    liveList.props.onKeyDown({ key, preventDefault() {} })
+  }
+} catch { keyThrew = true }
+check('keyboard handling never throws', keyThrew === false)
+
+const finished = render(panelElement.type, { ...panelElement.props, useProjection: () => [{ content: '收尾', status: 'completed' }] })
+const doneBadge = find(finished, 'pb-wp-badge')
+check('finished round pops the badge once', doneBadge !== null && doneBadge.props.key === 'done' && doneBadge.props['data-tone'] === 'done', doneBadge && doneBadge.props)
+
+// --- history view ---------------------------------------------------------
+console.log('history view')
+const tx = (key, fallback, vars) => {
+  let value = typeof key === 'string' ? fallback : fallback
+  if (vars) for (const name of Object.keys(vars)) value = value.split('{' + name + '}').join(String(vars[name]))
+  return value
+}
+const historyTree = render(mod.HistoryView, {
+  history: [
+    { items: [{ content: '旧甲', status: 'completed' }, { content: '旧乙', status: 'pending' }] },
+    { items: [{ content: '更旧的丙', status: 'completed' }] },
+  ],
+  tx,
+})
+const historyCards = findAll(historyTree, n => n.props.className === 'pb-wp-histcard')
+check('history view renders one card per round', historyCards.length === 2, historyCards.length)
+const historyText = texts(historyTree)
+check('history cards are numbered by round', historyText.includes('上 1 轮') && historyText.includes('上 2 轮'), historyText)
+check('history cards carry their own count', historyText.includes('1 / 2'), historyText)
+check('history cards summarize round theme', historyText.some(v => v.includes('旧甲 → 旧乙')), historyText)
+check('history rows keep the task text', historyText.includes('旧甲') && historyText.includes('更旧的丙'), historyText)
+const emptyHistory = render(mod.HistoryView, { history: [], tx })
+check('empty history explains itself', texts(emptyHistory).join('').includes('还没有历史大纲'), texts(emptyHistory))
+check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') && code.includes('@keyframes pb-wp-cue'))
+
+// --- host progress guard (index.js) ---------------------------------------
+;(async () => {
+  console.log('host progress guard')
+  const hostMod = await import(pathToFileURL(path.join(__dirname, '..', 'index.js')).href)
+  const handlers = new Map()
+  const appended = []
+  let projectedTodos = null
+  const fakeSession = {
+    snapshotEvents: () => [],
+    append(type, data) {
+      appended.push({ type, data })
+      if (type === 'todo/write') projectedTodos = data.todos
+    },
+  }
+  const fakeScope = {
+    sessions: { list: () => [fakeSession] },
+    sessionProjections: { stateOf: (_s, k) => (k === 'todos' ? projectedTodos : undefined) },
+    on(evt, fn) { handlers.set(evt, fn) },
+  }
+  hostMod.apply({
+    inject(_deps, cb) { cb(fakeScope) },
+  }, { stepThreshold: 2, callThreshold: 3, autoCompleteOnTurnEnd: true })
+
+  const emit = (evt, ...args) => handlers.get(evt)?.(...args)
+  emit('session/event', fakeSession, { seq: 1, type: 'turn/start', data: { turn: 1 } })
+  projectedTodos = [{ content: '排查原因', status: 'in_progress' }, { content: '验证修复', status: 'pending' }]
+  emit('session/event', fakeSession, { seq: 2, type: 'todo/write', data: { todos: projectedTodos } })
+  // Step 1 without todo_write
+  emit('session/event', fakeSession, { seq: 3, type: 'step/start', data: { step: 1 } })
+  emit('session/event', fakeSession, { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'read_file' }] } } })
+  emit('session/event', fakeSession, { seq: 5, type: 'tool/call', data: { name: 'read_file' } })
+  const res1 = await emit('tools/post-execute', { name: 'read_file', agent: { session: fakeSession } }, {}, async () => ({ kind: 'allow' }))
+  check('does not nudge before threshold', !res1.additionalContexts || res1.additionalContexts.length === 0)
+  emit('session/event', fakeSession, { seq: 6, type: 'step/end', data: { step: 1 } })
+
+  // Step 2 without todo_write -> hits stepThreshold = 2
+  emit('session/event', fakeSession, { seq: 7, type: 'step/start', data: { step: 2 } })
+  emit('session/event', fakeSession, { seq: 8, type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'bash' }] } } })
+  emit('session/event', fakeSession, { seq: 9, type: 'tool/call', data: { name: 'bash' } })
+  const res2 = await emit('tools/post-execute', { name: 'bash', agent: { session: fakeSession } }, {}, async () => ({ kind: 'allow' }))
+  check('injects compact progress reminder once stepThreshold is met', Array.isArray(res2.additionalContexts) && res2.additionalContexts.length === 1)
+  emit('session/event', fakeSession, { seq: 10, type: 'step/end', data: { step: 2 } })
+
+  // Normal turn-end completes stranded tasks
+  emit('agent/turn-stopping', { agent: { session: fakeSession, inbox: { nextStep: [] } }, turn: 1, signal: { aborted: false } })
+  check('completes stranded tasks on normal turn end', appended.length === 1 && appended[0].data.todos.every(t => t.status === 'completed'), appended)
+
+  // Aborted turn does NOT auto-complete
+  appended.length = 0
+  emit('session/event', fakeSession, { seq: 11, type: 'turn/start', data: { turn: 2 } })
+  projectedTodos = [{ content: '被中止的任务', status: 'in_progress' }]
+  emit('session/event', fakeSession, { seq: 12, type: 'todo/write', data: { todos: projectedTodos } })
+  emit('session/event', fakeSession, { seq: 13, type: 'tool/call', data: { name: 'bash' } })
+  emit('agent/turn-stopping', { agent: { session: fakeSession, inbox: { nextStep: [] } }, turn: 2, signal: { aborted: true } })
+  check('never auto-completes aborted turns', appended.length === 0)
+
+  console.log(failures === 0 ? '\nPASS' : `\nFAILED (${failures})`)
+  process.exit(failures === 0 ? 0 : 1)
+})()

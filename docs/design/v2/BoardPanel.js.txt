@@ -1,0 +1,103 @@
+    /**
+     * The detailed panel shown as a right-sidebar tab (design v2): one focal
+     * point — the task list — with neutral chrome and a single accent on the
+     * active task. Status reads as text, not badges.
+     * @param props - session Slot props.
+     * @returns the panel body.
+     */
+    function BoardPanel(props) {
+      const t = makeT(props)
+      const view = usePlanData(props)
+      const [copyState, setCopyState] = useState('idle')
+      const copyTimer = useRef(0)
+      const activeRef = useRef(null)
+      useEffect(() => () => clearTimeout(copyTimer.current), [])
+      // Keep the active task in view when the plan outgrows the panel.
+      useEffect(() => {
+        const row = activeRef.current
+        if (!row || typeof row.scrollIntoView !== 'function') return
+        row.scrollIntoView({ block: 'nearest' })
+      }, [view.activeIndex, view.total])
+      const flashCopy = state => {
+        setCopyState(state)
+        clearTimeout(copyTimer.current)
+        copyTimer.current = setTimeout(() => setCopyState('idle'), 1600)
+      }
+      const onCopy = () => {
+        const written = copyText(planMarkdown(view.shown, t))
+        if (!written) {
+          flashCopy('error')
+          return
+        }
+        written.then(() => flashCopy('copied'), () => flashCopy('error'))
+      }
+
+      const label = t('title')
+      const empty = view.total === 0
+      const complete = !empty && view.done === view.total
+      const live = view.running && !view.stale
+      const statusKey = { pending: 'statusPending', in_progress: 'statusActive', completed: 'statusDone' }
+      const copyLabel = copyState === 'copied' ? t('copied') : copyState === 'error' ? t('errorNotice') : t('copy')
+      const glyphFor = status => (status === 'in_progress'
+        ? h(ActiveGlyph, { live })
+        : status === 'completed' ? h(CheckGlyph) : h(PendingGlyph))
+
+      return h('section', {
+        className: 'pb-panel',
+        'aria-label': label,
+        'data-running': String(view.running),
+        'data-stale': String(view.stale),
+        'data-complete': String(complete),
+      },
+      h('style', null, CSS),
+      h('header', { className: 'pb-top' },
+        h('div', { className: 'pb-head' },
+          h('h2', { className: 'pb-title' }, label),
+          view.stale ? h('span', { className: 'pb-tag' }, t('previous')) : null,
+          h('span', { className: 'pb-spacer', 'aria-hidden': 'true' }),
+          empty ? null : h('span', { className: 'pb-tally', 'aria-hidden': 'true' },
+            h('b', null, view.done), ' / ', view.total),
+          empty ? null : h('button', {
+            type: 'button',
+            className: 'pb-act',
+            onClick: onCopy,
+            'data-state': copyState,
+            'aria-label': copyLabel,
+            title: copyLabel,
+          }, h('span', { 'aria-hidden': 'true' }, h(copyState === 'copied' ? CopiedGlyph : CopyGlyph))))),
+        empty ? null : h('div', {
+          className: 'pb-meter',
+          role: 'progressbar',
+          'aria-label': label,
+          'aria-valuemin': 0,
+          'aria-valuemax': 100,
+          'aria-valuenow': view.percent,
+          'aria-valuetext': `${view.done} / ${view.total}`,
+        }, h('div', { className: 'pb-meter-fill', style: { width: `${view.percent}%` } }))),
+      empty
+        ? h('div', { className: 'pb-empty' },
+          h('span', { className: 'pb-glyph', 'aria-hidden': 'true' }, h(BoardGlyph)),
+          h('div', null,
+            h('p', { className: 'pb-empty-title' }, t('noPlan')),
+            h('p', { className: 'pb-empty-hint' }, t('emptyHint'))))
+        : h('ol', { className: 'pb-list' },
+          view.shown.map((item, i) => {
+            const active = i === view.activeIndex
+            return h('li', {
+              key: i,
+              ref: active ? activeRef : undefined,
+              className: 'pb-row pb-item',
+              'data-status': item.status,
+              'data-active': active ? 'true' : 'false',
+              'aria-current': active ? 'step' : undefined,
+            },
+            h('span', { className: 'pb-glyph', 'aria-hidden': 'true' }, glyphFor(item.status)),
+            h('span', { className: 'pb-text' },
+              item.content,
+              h('span', { className: 'pb-sr' }, ` · ${t(statusKey[item.status])}`)),
+            active ? h('span', { className: 'pb-now', 'aria-hidden': 'true' }, t('statusActive')) : null)
+          })),
+      h('span', { className: 'pb-sr', role: 'status', 'aria-live': 'polite' },
+        copyState === 'idle' ? '' : copyLabel))
+    }
+

@@ -1,0 +1,26 @@
+THIRD-PARTY NOTICES AND ATTRIBUTION
+
+This project (`dsh-progress-board-pro`) is licensed under the MIT License
+(see LICENSE) and builds upon or adapts ideas from the following MIT-licensed
+DeepSeek Harness (DSH) community projects:
+
+1. `l3j3y3/dsh-progress-board` (MIT License)
+   - Original DSH progress board architecture, sidebar tab / composer dock
+     dual-surface structure, CSS audit test, and offline React-shim test harness.
+   - https://github.com/l3j3y3/dsh-progress-board
+
+2. `LaochenFEIZHAI/dsh-todo-progress-guard` (MIT License)
+   - Host-side mid-turn progress sync reminder (`tools/post-execute`) and
+     safety-guarded turn-end stranded-task auto-completion (`agent/turn-stopping`)
+     pattern adapted in `index.js`.
+   - https://github.com/LaochenFEIZHAI/dsh-todo-progress-guard
+
+3. `heisedexiaoniukou-max/dsh-todo-progress-hud` (MIT License)
+   - Blocked/failed step marker convention (`⚠`/`✗`/`❌`) and persisted
+     composer dock collapse preference pattern adapted in `client.js`.
+   - https://github.com/heisedexiaoniukou-max/dsh-todo-progress-hud
+
+4. `uuhihj/task-progress-bar` (MIT License)
+   - Honest step-pace ETA estimation approach (estimating remaining time from
+     completed step cadence rather than prompt length, plus overrun indicator).
+   - https://github.com/uuhihj/task-progress-bar

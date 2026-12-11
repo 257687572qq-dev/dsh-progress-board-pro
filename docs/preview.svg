@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="420" viewBox="0 0 840 420" role="img" aria-label="dsh-progress-board-pro v2.0: Composer Live Radar, Single-Step Adaptive Mode, and Full Right-Sidebar Workbench">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f1420"/>
+      <stop offset="100%" stop-color="#151b2b"/>
+    </linearGradient>
+    <linearGradient id="blueGlow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b7dfb"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="840" height="420" rx="18" fill="url(#bg)"/>
+  <rect x="0.75" y="0.75" width="838.5" height="418.5" rx="17.25" fill="none" stroke="#8b95a5" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <!-- Left Column: Composer Radar + Single-Step Mode -->
+  <g transform="translate(24, 24)">
+    <!-- Section Title -->
+    <text x="4" y="14" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="600" letter-spacing="0.04em">COMPOSER DOCK · 轻量实时雷达</text>
+
+    <!-- Composer Dock Card -->
+    <rect x="0" y="24" width="372" height="162" rx="14" fill="#1a2234" stroke="#8b95a5" stroke-opacity="0.22" stroke-width="1.2"/>
+    <!-- Header -->
+    <rect x="14" y="38" width="16" height="16" rx="4" fill="#3b7dfb" fill-opacity="0.18" stroke="#3b7dfb" stroke-width="1.2"/>
+    <path d="M18.5 46.2l2.3 2.3 4.6-4.8" fill="none" stroke="#60a5fa" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="38" y="50" fill="#f1f5f9" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12.5" font-weight="600">工作进度</text>
+    <text x="98" y="50" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">1/3 · 优化报告模板</text>
+    <!-- Sidebar jump + copy icons -->
+    <rect x="318" y="38" width="18" height="18" rx="5" fill="#8b95a5" fill-opacity="0.14"/>
+    <rect x="342" y="38" width="18" height="18" rx="5" fill="#8b95a5" fill-opacity="0.14"/>
+
+    <!-- Progress bar -->
+    <rect x="14" y="64" width="344" height="5" rx="2.5" fill="#8b95a5" fill-opacity="0.2"/>
+    <rect x="14" y="64" width="118" height="5" rx="2.5" fill="#22c55e"/>
+    <rect x="134" y="64" width="112" height="5" rx="2.5" fill="url(#blueGlow)"/>
+
+    <!-- Rows -->
+    <circle cx="24" cy="88" r="5.5" fill="#22c55e"/>
+    <path d="M21.5 88.2l1.8 1.8 3.2-3.5" fill="none" stroke="#0f1420" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="38" y="92" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">1. 定位 20 分钟延迟</text>
+
+    <rect x="10" y="102" width="352" height="28" rx="8" fill="#3b7dfb" fill-opacity="0.14"/>
+    <circle cx="24" cy="116" r="3.5" fill="#3b7dfb"/>
+    <circle cx="24" cy="116" r="6.8" fill="none" stroke="#3b7dfb" stroke-opacity="0.4" stroke-width="1.2"/>
+    <text x="38" y="120" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" font-weight="600">2. 优化 NMIT-H1 报告模板与规范</text>
+    <rect x="308" y="107" width="46" height="18" rx="9" fill="#3b7dfb" fill-opacity="0.22"/>
+    <text x="317" y="119.5" fill="#60a5fa" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" font-weight="600">进行中</text>
+
+    <circle cx="24" cy="144" r="5.5" fill="none" stroke="#64748b" stroke-width="1.4"/>
+    <text x="38" y="148" fill="#cbd5e1" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">3. 复测验证并打包交付</text>
+
+    <!-- Footer line -->
+    <line x1="14" y1="162" x2="358" y2="162" stroke="#8b95a5" stroke-opacity="0.16"/>
+    <rect x="14" y="169" width="2.5" height="11" rx="1.25" fill="#3b7dfb"/>
+    <text x="24" y="178.5" fill="#cbd5e1" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11.5">优化 NMIT-H1 报告模板与规范</text>
+
+    <!-- Single-Step Adaptive Mode Card -->
+    <text x="4" y="214" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="600" letter-spacing="0.04em">SIMPLE TASK · 简单任务自动单步模式</text>
+    <rect x="0" y="224" width="372" height="148" rx="14" fill="#1a2234" stroke="#3b7dfb" stroke-opacity="0.42" stroke-width="1.2"/>
+    <circle cx="20" cy="246" r="5" fill="none" stroke="#60a5fa" stroke-width="1.4"/>
+    <circle cx="20" cy="246" r="2" fill="#60a5fa"/>
+    <text x="32" y="250" fill="#60a5fa" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11.5" font-weight="600">简单任务 · 单步执行</text>
+    <text x="318" y="250" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11">0m 18s</text>
+
+    <circle cx="26" cy="280" r="10" fill="#0f1420" stroke="#3b7dfb" stroke-width="1.6"/>
+    <circle cx="26" cy="280" r="3.5" fill="#3b7dfb"/>
+    <text x="46" y="278" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13.5" font-weight="600">帮我把这段 JSON 格式化并校验</text>
+    <text x="46" y="296" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11.5">01 / 01 · 进行中</text>
+
+    <rect x="16" y="314" width="340" height="5" rx="2.5" fill="#3b7dfb" fill-opacity="0.22"/>
+    <rect x="16" y="314" width="210" height="5" rx="2.5" fill="url(#blueGlow)"/>
+
+    <line x1="16" y1="334" x2="356" y2="334" stroke="#8b95a5" stroke-opacity="0.16"/>
+    <text x="16" y="354" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11">若后续扩展为多步规划，面板将自动无缝升级为完整步骤清单</text>
+  </g>
+
+  <!-- Right Column: Full Right-Sidebar Workbench -->
+  <g transform="translate(420, 24)">
+    <text x="4" y="14" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="600" letter-spacing="0.04em">RIGHT SIDEBAR · 完整会话工作台</text>
+    <rect x="0" y="24" width="396" height="348" rx="14" fill="#161d2d" stroke="#8b95a5" stroke-opacity="0.24" stroke-width="1.2"/>
+
+    <!-- Workbench Header -->
+    <rect x="14" y="38" width="22" height="22" rx="6" fill="#1e293b"/>
+    <path d="M21 49.3l2.6 2.6 5.2-5.4" fill="none" stroke="#60a5fa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="44" y="53" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13.5" font-weight="600">工作进度</text>
+    <rect x="108" y="40" width="56" height="19" rx="9.5" fill="#3b7dfb" fill-opacity="0.16"/>
+    <circle cx="118" cy="49.5" r="3" fill="#60a5fa"/>
+    <text x="126" y="53" fill="#60a5fa" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5" font-weight="600">执行中</text>
+    <!-- Header buttons -->
+    <rect x="218" y="38" width="54" height="22" rx="6" fill="none" stroke="#8b95a5" stroke-opacity="0.28"/>
+    <text x="228" y="53" fill="#cbd5e1" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">历史 2</text>
+    <rect x="278" y="38" width="42" height="22" rx="6" fill="none" stroke="#8b95a5" stroke-opacity="0.28"/>
+    <text x="286" y="53" fill="#cbd5e1" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">JSON</text>
+    <rect x="326" y="38" width="56" height="22" rx="6" fill="none" stroke="#8b95a5" stroke-opacity="0.28"/>
+    <text x="334" y="53" fill="#cbd5e1" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">复制报告</text>
+
+    <!-- Executive Summary & KPI Card -->
+    <rect x="14" y="70" width="368" height="106" rx="12" fill="#1e273b" stroke="#8b95a5" stroke-opacity="0.18"/>
+    <text x="26" y="88" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5" font-weight="600">本轮总结</text>
+    <text x="242" y="88" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">01m 24s · 预计剩 ~1m 10s</text>
+    <text x="26" y="108" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600">正推进第 2/3 步：优化 NMIT-H1 报告模板</text>
+
+    <!-- Percent + KPI chips -->
+    <text x="26" y="143" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24" font-weight="700">33</text>
+    <text x="56" y="143" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">%</text>
+
+    <rect x="150" y="124" width="66" height="22" rx="6" fill="#263148"/>
+    <text x="158" y="139" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">已完成</text>
+    <text x="200" y="139" fill="#22c55e" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="700">1</text>
+
+    <rect x="222" y="124" width="66" height="22" rx="6" fill="#263148"/>
+    <text x="230" y="139" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">进行中</text>
+    <text x="272" y="139" fill="#60a5fa" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="700">1</text>
+
+    <rect x="294" y="124" width="66" height="22" rx="6" fill="#263148"/>
+    <text x="302" y="139" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">待开始</text>
+    <text x="344" y="139" fill="#f1f5f9" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="700">1</text>
+
+    <!-- Segmented bar -->
+    <rect x="26" y="156" width="110" height="7" rx="3.5" fill="#22c55e"/>
+    <rect x="142" y="156" width="110" height="7" rx="3.5" fill="#3b7dfb"/>
+    <rect x="258" y="156" width="110" height="7" rx="3.5" fill="#8b95a5" fill-opacity="0.22"/>
+
+    <!-- Focus & Context Relay Card -->
+    <rect x="14" y="186" width="368" height="92" rx="12" fill="#1e273b" stroke="#8b95a5" stroke-opacity="0.18"/>
+    <rect x="14" y="186" width="3" height="92" rx="1.5" fill="#3b7dfb"/>
+    <text x="26" y="205" fill="#60a5fa" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="600">当前执行 · 第 2/3 步</text>
+    <rect x="316" y="193" width="54" height="17" rx="8.5" fill="none" stroke="#8b95a5" stroke-opacity="0.32"/>
+    <text x="323" y="205" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="9.5">方案规划</text>
+    <text x="26" y="224" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12.5" font-weight="600">优化 NMIT-H1 报告模板与规范</text>
+
+    <!-- Context Relay -->
+    <rect x="26" y="236" width="166" height="32" rx="7" fill="#263148"/>
+    <text x="34" y="249" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="9.5">刚完成</text>
+    <text x="34" y="262" fill="#e2e8f0" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11">定位 20 分钟延迟</text>
+
+    <rect x="200" y="236" width="170" height="32" rx="7" fill="#263148"/>
+    <text x="208" y="249" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="9.5">下一步</text>
+    <text x="208" y="262" fill="#e2e8f0" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11">复测验证并打包交付</text>
+
+    <!-- Filter Pills & Step List Preview -->
+    <rect x="14" y="288" width="52" height="20" rx="10" fill="#3b7dfb" fill-opacity="0.18" stroke="#3b7dfb" stroke-opacity="0.45"/>
+    <text x="24" y="302" fill="#60a5fa" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5" font-weight="600">全部 3</text>
+    <rect x="72" y="288" width="58" height="20" rx="10" fill="none" stroke="#8b95a5" stroke-opacity="0.25"/>
+    <text x="80" y="302" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">进行中 1</text>
+    <rect x="136" y="288" width="58" height="20" rx="10" fill="none" stroke="#8b95a5" stroke-opacity="0.25"/>
+    <text x="144" y="302" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">待开始 1</text>
+    <rect x="200" y="288" width="58" height="20" rx="10" fill="none" stroke="#8b95a5" stroke-opacity="0.25"/>
+    <text x="208" y="302" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5">已完成 1</text>
+
+    <!-- Highlighted Step Row -->
+    <rect x="14" y="316" width="368" height="44" rx="10" fill="#3b7dfb" fill-opacity="0.1" stroke="#3b7dfb" stroke-opacity="0.32"/>
+    <circle cx="32" cy="336" r="9" fill="#161d2d" stroke="#3b7dfb" stroke-width="1.5"/>
+    <circle cx="32" cy="336" r="3.2" fill="#3b7dfb"/>
+    <text x="50" y="334" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" font-weight="600">优化 NMIT-H1 报告模板与规范</text>
+    <text x="50" y="350" fill="#60a5fa" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5" font-weight="600">02 · 进行中 · 点击展开详情</text>
+  </g>
+</svg>

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Work progress board",
+    "description": "Full DSH session work progress workbench (v2.0): lightweight live radar above the composer paired with a redesigned right-sidebar console featuring smart step summarization, executive summary, 3-state KPI strip, step-pace ETA, Done → Now → Next context relay, status filters, inline step inspector, parallel/blocked/interrupted detection, Markdown & JSON snapshot export, and restart-resilient 5-round history. Simple tasks auto-switch to a focused single-step view and upgrade seamlessly to multi-step workflows. Includes anti-flicker stability caching and an optional zero-dependency Host progress guard.",
+    "detail": "docs/DETAIL.md"
+  }
+}
