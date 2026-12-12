@@ -3,6 +3,14 @@
 All notable changes to this plugin are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 3.1.0 - 2026-12-13
+
+- **Native Live Settings Page (`settings.section` + `/progress-board/config`)**: adds an in-app **Settings → 工作进度** page for instant client toggles (composer dock visibility, previous-round retention, auto-grouping, subagent strip, sound cues with preview button) and live hot-reloaded Host policy/threshold controls (takes effect on the very next turn/step with zero DSH restart and zero external dependencies).
+- **Zero-Dependency Web Audio Light Sound Cues**: opt-in (default off) subtle Web Audio tones on genuine live transitions (round completion major triad, turn interruption chime, blocked/failed step alert), with a 1-click mute/unmute toggle in the right-sidebar header.
+- **Collapsible Subagent / Teammate Progress Strip**: automatically aggregates spawned subagent tasks (`subagent` / `subagent_fork` / `subagent_claude_code` / `task`) for the active turn inside a collapsible right-sidebar card (zero clutter when unused).
+- **Read-Only `progressAnchor` Dual-Plane Export (`ANCHOR_VERSION = 1`)**: exposes a frozen read-only progress snapshot via both Cordis service (`ctx.provide('progressAnchor', ...)`) and HTTP (`GET /progress-board/anchor`) so third-party context-compaction plugins preserve outline progress across compaction boundaries.
+- **Authentic Light & Dark Theme Rendered Previews**: ships real component-rendered Dark & Light PNG previews (`docs/preview-dark.png`, `docs/preview-light.png`) alongside refreshed documentation.
+
 ## 3.0.0 - 2026-12-13
 
 - **Turn-Start Short-Sentence Outline Policy (`index.js` via `systemPrompt.section`)**: injects a concise planning discipline before step 1 of every turn (covering both complex and simple tasks), guiding the model to emit 6–16 char goal-oriented milestones via `todo_write` while forbidding low-level tool-action chatter (`读取/编辑/注入/采集/探测/运行命令`) and chat-text pollution. Yields silently when official Timeline disables `todo_write`.

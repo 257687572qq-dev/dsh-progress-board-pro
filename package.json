@@ -1,8 +1,8 @@
 {
   "name": "dsh-progress-board-pro",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "type": "module",
-  "description": "Live task outline & progress workbench for DeepSeek Harness (DSH): turn-start short-sentence outline policy, simple-task clear steps, automatic action-log grouping, full right-sidebar console, and safe host progress guard.",
+  "description": "Live task outline & progress workbench for DeepSeek Harness (DSH): turn-start short-sentence outline policy, native live Settings page, Web Audio completion cues, subagent collaboration strip, read-only progressAnchor export, and full right-sidebar console.",
   "license": "MIT",
   "author": "Miles (https://github.com/257687572qq-dev)",
   "repository": {
@@ -56,6 +56,8 @@
     "docs/DETAIL.md",
     "docs/DETAIL.zh.md",
     "docs/preview.svg",
+    "docs/preview-dark.png",
+    "docs/preview-light.png",
     "icon.svg",
     "test/*.cjs"
   ],
