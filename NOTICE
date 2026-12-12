@@ -24,3 +24,18 @@ DeepSeek Harness (DSH) community projects:
    - Honest step-pace ETA estimation approach (estimating remaining time from
      completed step cadence rather than prompt length, plus overrun indicator).
    - https://github.com/uuhihj/task-progress-bar
+
+5. `drscrewdriver/dsh-progress-union` (MIT License)
+   - Read-only `progressAnchor` (version 1) service + HTTP dual-plane contract
+     pattern for context-compaction plugin interoperability in `index.js`.
+   - https://github.com/drscrewdriver/dsh-progress-union
+
+6. `buaaflyaway/dsh-progress-nudge` (MIT License)
+   - Native DSH `settings.section` slot registration pattern for the in-app
+     Settings page in `client.js`.
+   - https://github.com/buaaflyaway/dsh-progress-nudge
+
+7. `sayzwx/dsh-progress-tree` (MIT License)
+   - Durable `tool/call` subagent tool-name detection pattern for surfacing
+     spawned subagent tasks in the right sidebar.
+   - https://github.com/sayzwx/dsh-progress-tree

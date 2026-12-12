@@ -37,10 +37,29 @@ window.__ModuleLoader__.load({
     const STORAGE_PREFIX = 'dsh.progress-board.plan.'
     const HISTORY_PREFIX = 'dsh.progress-board.history.'
     const COLLAPSED_KEY = 'dsh.progress-board.collapsed'
-    const BUILD_VERSION = '3.0.0'
+    const PREFS_KEY = 'dsh.progress-board.prefs.v1'
+    const BUILD_VERSION = '3.1.0'
     const HISTORY_LIMIT = 5
     const KEY_HINT_FROM = 8
     const MAX_OUTLINE_PHASES = 4
+    const HOST_CONFIG_ENDPOINT = '/progress-board/config'
+    const SUBAGENT_TOOLS = new Set(['subagent', 'subagent_fork', 'subagent_claude_code', 'invoke_subagent', 'task'])
+    const DEFAULT_PREFS = Object.freeze({
+      dockEnabled: DOCK_ENABLED,
+      showPrevious: SHOW_PREVIOUS,
+      soundEnabled: false,
+      subagentsEnabled: true,
+      autoGroupActions: true,
+    })
+    const DEFAULT_HOST_CONFIG = Object.freeze({
+      outlinePolicy: true,
+      guardEnabled: true,
+      rescueMissingOutline: true,
+      rescueCallThreshold: 2,
+      stepThreshold: 2,
+      callThreshold: 4,
+      autoCompleteOnTurnEnd: true,
+    })
 
     /** Marker pattern for blocked/failed steps. */
     const FLAGGED_MARKER = /^(?:[\s]*[⚠✗❌]|\[(?:blocked|failed|error)\]|(?:阻塞|失败|异常)\s*[:：])/iu
@@ -141,6 +160,45 @@ window.__ModuleLoader__.load({
         roundSummaryPrefix: '{done}/{total} done',
         showSteps: 'Show steps',
         hideSteps: 'Hide steps',
+        soundOn: 'Sound cues on (click to mute)',
+        soundOff: 'Sound cues off (click to enable)',
+        subagentsTitle: 'Subagents',
+        subagentsRunning: '{n} running',
+        subagentDone: 'Done',
+        subagentRunning: 'Running',
+        subagentFailed: 'Failed',
+        settingsTitle: 'Work Progress Board',
+        settingsDesc: 'Configure live outline workbench display, subtle Web Audio cues, and hot-reloaded Host outline policy without restarting DSH.',
+        settingsUiCard: 'Workbench & Cues (Instant)',
+        settingsHostCard: 'Host Outline Policy & Guard (Live, No Restart)',
+        prefDock: 'Show composer progress dock',
+        prefDockHint: 'Keep the compact live progress bar above the input box. Turn off to use the right sidebar only.',
+        prefPrev: 'Keep previous round outline',
+        prefPrevHint: 'Show the previous round outline with a "Previous" tag when no new task has started.',
+        prefAutoGroup: 'Auto-group action-heavy lists',
+        prefAutoGroupHint: 'Fold 6+ granular items into ≤4 milestone phases with an Outline / Details switcher.',
+        prefSubagents: 'Show subagent progress strip',
+        prefSubagentsHint: 'Aggregate spawned subagent tasks in a collapsible section inside the right sidebar.',
+        prefSound: 'Subtle completion & alert sound cues',
+        prefSoundHint: 'Zero-dependency Web Audio tones on round completion, interruption, or blocked steps. Off by default.',
+        testSound: 'Test sound',
+        hostOutline: 'Turn-start short-sentence outline policy',
+        hostOutlineHint: 'Injects concise milestone planning rules via systemPrompt.section before step 1.',
+        hostGuard: 'Enable Host progress guard',
+        hostGuardHint: 'Master switch for missing-outline rescue, stale-sync nudges, and safe turn-end completion.',
+        hostRescue: 'Rescue missing outline',
+        hostRescueHint: 'Remind once when tools run without calling todo_write first.',
+        hostRescueCalls: 'Rescue trigger tool calls',
+        hostStepTh: 'Sync nudge step threshold',
+        hostCallTh: 'Sync nudge tool-call threshold',
+        hostAutoComplete: 'Auto-complete stranded steps on turn end',
+        hostAutoCompleteHint: 'Cleanly closes leftover items when a turn finishes normally after real tool work.',
+        saveBtn: 'Save Host config',
+        savingBtn: 'Saving…',
+        resetBtn: 'Reset defaults',
+        savedMsg: 'Saved and active immediately.',
+        saveFailMsg: 'Could not reach Host config endpoint.',
+        hostOfflineMsg: 'Host live config endpoint unavailable in this environment; client preferences still save locally.',
       },
       zh: {
         title: '工作进度',
@@ -233,6 +291,45 @@ window.__ModuleLoader__.load({
         roundSummaryPrefix: '完成 {done}/{total}',
         showSteps: '展开步骤',
         hideSteps: '收起步骤',
+        soundOn: '提示音已开启（点击静音）',
+        soundOff: '提示音已关闭（点击开启）',
+        subagentsTitle: '协作子任务',
+        subagentsRunning: '{n} 个运行中',
+        subagentDone: '已完成',
+        subagentRunning: '运行中',
+        subagentFailed: '异常',
+        settingsTitle: '工作进度面板',
+        settingsDesc: '配置工作台展示、零依赖轻提示音，以及免重启即时生效的 Host 端大纲规范与守护阈值。',
+        settingsUiCard: '界面与提示音（即时生效）',
+        settingsHostCard: 'Host 端大纲规范与守护（热更新，免重启）',
+        prefDock: '显示输入框上方轻量进度条',
+        prefDockHint: '关闭后仅保留右侧边栏完整工作台，释放输入框上方空间。',
+        prefPrev: '保留上一轮任务大纲',
+        prefPrevHint: '本轮未开始新规划时展示上一轮大纲并标注「上一轮」。',
+        prefAutoGroup: '长动作清单自动归组',
+        prefAutoGroupHint: '6 条以上细粒度动作自动折叠为 ≤4 个阶段，支持「大纲 / 明细」一键切换。',
+        prefSubagents: '显示协作子代理进度区',
+        prefSubagentsHint: '当会话派发子代理（subagent）时，在右侧工作台自动折叠展示各子任务状态。',
+        prefSound: '启用完成 / 中断 / 阻塞轻提示音',
+        prefSoundHint: '基于浏览器原生 Web Audio 零依赖合成轻柔提示音，默认关闭。',
+        testSound: '试听提示音',
+        hostOutline: '开局短句大纲规范（systemPrompt.section）',
+        hostOutlineHint: '每轮第 1 步前注入目标导向短句规划规范，引导模型输出清晰里程碑。',
+        hostGuard: '启用 Host 端进度守护总开关',
+        hostGuardHint: '控制漏纲补救、久未同步提醒与回合正常结束自动收口。',
+        hostRescue: '漏立大纲一次性补救提醒',
+        hostRescueHint: '模型跳过大纲直接连续执行工具时，温和提醒补齐 2–4 条短句大纲。',
+        hostRescueCalls: '触发漏纲补救的工具调用数',
+        hostStepTh: '久未更新提醒步数阈值',
+        hostCallTh: '久未更新提醒工具调用阈值',
+        hostAutoComplete: '回合正常结束自动收口遗留项',
+        hostAutoCompleteHint: '仅在正常完成且执行过工具后收口，严格避开中止与人工提问。',
+        saveBtn: '保存 Host 配置',
+        savingBtn: '保存中…',
+        resetBtn: '恢复默认',
+        savedMsg: '已保存并即时生效（无需重启）。',
+        saveFailMsg: '保存失败，请确认 Host 端已加载。',
+        hostOfflineMsg: '当前环境未连接 Host 热配置接口，上方界面与提示音设置仍可本地即时生效。',
       },
     }
 
@@ -574,6 +671,115 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const PREF_LISTENERS = new Set()
+
+    function readClientPrefs() {
+      try {
+        if (typeof localStorage === 'undefined') return { ...DEFAULT_PREFS }
+        const raw = localStorage.getItem(PREFS_KEY)
+        if (!raw) return { ...DEFAULT_PREFS }
+        const parsed = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_PREFS }
+        return {
+          dockEnabled: typeof parsed.dockEnabled === 'boolean' ? parsed.dockEnabled : DEFAULT_PREFS.dockEnabled,
+          showPrevious: typeof parsed.showPrevious === 'boolean' ? parsed.showPrevious : DEFAULT_PREFS.showPrevious,
+          soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : DEFAULT_PREFS.soundEnabled,
+          subagentsEnabled: typeof parsed.subagentsEnabled === 'boolean' ? parsed.subagentsEnabled : DEFAULT_PREFS.subagentsEnabled,
+          autoGroupActions: typeof parsed.autoGroupActions === 'boolean' ? parsed.autoGroupActions : DEFAULT_PREFS.autoGroupActions,
+        }
+      } catch {
+        return { ...DEFAULT_PREFS }
+      }
+    }
+
+    function writeClientPrefs(patch) {
+      const next = { ...readClientPrefs(), ...(patch && typeof patch === 'object' ? patch : {}) }
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(PREFS_KEY, JSON.stringify(next))
+        }
+      } catch { /* ignore quota errors */ }
+      for (const listener of PREF_LISTENERS) {
+        try { listener(next) } catch { /* ignore */ }
+      }
+      return next
+    }
+
+    function useClientPrefs() {
+      const [prefs, setPrefs] = useState(readClientPrefs)
+      useEffect(() => {
+        const onUpdate = next => setPrefs(next)
+        PREF_LISTENERS.add(onUpdate)
+        const onStorage = event => {
+          if (event && event.key && event.key !== PREFS_KEY) return
+          setPrefs(readClientPrefs())
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('storage', onStorage)
+        }
+        return () => {
+          PREF_LISTENERS.delete(onUpdate)
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('storage', onStorage)
+          }
+        }
+      }, [])
+      return [prefs, writeClientPrefs]
+    }
+
+    /**
+     * Zero-dependency subtle Web Audio synthesizer for live turn cues.
+     * Supports 'completed' | 'interrupted' | 'blocked'. Silently no-ops
+     * when Web Audio is unavailable or blocked by autoplay policy.
+     */
+    function playCue(kind) {
+      try {
+        if (typeof window === 'undefined') return false
+        const AudioCtx = window.AudioContext || window.webkitAudioContext
+        if (typeof AudioCtx !== 'function') return false
+        const ctx = new AudioCtx()
+        const now = ctx.currentTime
+        const sequences = {
+          completed: [
+            { freq: 523.25, offset: 0, dur: 0.11, gain: 0.05 },
+            { freq: 659.25, offset: 0.08, dur: 0.12, gain: 0.05 },
+            { freq: 783.99, offset: 0.16, dur: 0.18, gain: 0.055 },
+          ],
+          interrupted: [
+            { freq: 392.0, offset: 0, dur: 0.13, gain: 0.05 },
+            { freq: 311.13, offset: 0.11, dur: 0.18, gain: 0.045 },
+          ],
+          blocked: [
+            { freq: 440.0, offset: 0, dur: 0.1, gain: 0.05 },
+            { freq: 349.23, offset: 0.13, dur: 0.14, gain: 0.05 },
+          ],
+        }
+        const notes = sequences[kind] || sequences.completed
+        let maxEnd = 0
+        for (let i = 0; i < notes.length; i += 1) {
+          const n = notes[i]
+          const osc = ctx.createOscillator()
+          const amp = ctx.createGain()
+          osc.type = 'sine'
+          osc.frequency.setValueAtTime(n.freq, now + n.offset)
+          amp.gain.setValueAtTime(0.0001, now + n.offset)
+          amp.gain.exponentialRampToValueAtTime(n.gain, now + n.offset + 0.015)
+          amp.gain.exponentialRampToValueAtTime(0.0001, now + n.offset + n.dur)
+          osc.connect(amp)
+          amp.connect(ctx.destination)
+          osc.start(now + n.offset)
+          osc.stop(now + n.offset + n.dur + 0.02)
+          if (n.offset + n.dur > maxEnd) maxEnd = n.offset + n.dur
+        }
+        if (typeof ctx.close === 'function') {
+          setTimeout(() => { try { ctx.close() } catch { /* ignore */ } }, Math.ceil((maxEnd + 0.15) * 1000))
+        }
+        return true
+      } catch {
+        return false
+      }
+    }
+
     function readCollapsedPref() {
       try {
         if (typeof localStorage === 'undefined') return DEFAULT_COLLAPSED
@@ -690,9 +896,43 @@ window.__ModuleLoader__.load({
       return kind === 'user' || kind === 'steering' || kind === 'user-message' || kind === 'human' || role === 'user'
     }
 
+    function extractSubagentTitleFromRaw(raw) {
+      if (typeof raw === 'string' && raw.trim()) {
+        try {
+          const args = JSON.parse(raw)
+          if (args && typeof args === 'object') {
+            const fields = [args.Role, args.role, args.description, args.title, args.task, args.Prompt, args.prompt]
+            for (let i = 0; i < fields.length; i += 1) {
+              const val = cleanSpaces(fields[i])
+              if (val) return clip(val, 28)
+            }
+          }
+        } catch { /* ignore malformed args */ }
+      }
+      return ''
+    }
+
+    function resolveSubagentStatus(node, root) {
+      const rawStatus = String(
+        (root && (root.status || root.state))
+        || (node && node.data && (node.data.status || node.data.state))
+        || '',
+      ).toLowerCase()
+      const isErr = Boolean(
+        (root && (root.isError || root.error))
+        || (node && node.data && (node.data.isError || node.data.error)),
+      )
+      if (isErr || rawStatus === 'error' || rawStatus === 'failed' || rawStatus === 'aborted') return 'failed'
+      if (rawStatus === 'done' || rawStatus === 'completed' || rawStatus === 'success' || rawStatus === 'finished') return 'completed'
+      if (root && (root.result !== undefined || root.output !== undefined)) return 'completed'
+      if (node && node.data && node.data.result !== undefined) return 'completed'
+      return 'in_progress'
+    }
+
     /**
-     * Select durable `todo_write` history and turn-boundary signal from the
-     * loaded Chat snapshot. Never reads assistant reasoning or tool names.
+     * Select durable `todo_write` history, turn-boundary signal, and subagent
+     * collaboration status from the loaded Chat snapshot. Never reads assistant
+     * reasoning or exposes raw low-level tool lists.
      */
     function selectChatSignal(snapshot) {
       try {
@@ -700,19 +940,33 @@ window.__ModuleLoader__.load({
         const store = snapshot.nodes
         if (!store || typeof store.values !== 'function') return ''
         const writes = []
+        const subagentCalls = []
         let latestUserSeq = -Infinity
         let idx = 0
         for (const node of store.values()) {
           idx += 1
           if (!node) continue
           const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : idx
-          if (node.kind === 'tool-call' && node.data && node.data.root && node.data.root.name === 'todo_write') {
+          if (node.kind === 'tool-call' && node.data && node.data.root) {
             const root = node.data.root
+            const toolName = String(root.name || '')
             const raw = typeof root.argsRaw === 'string'
               ? root.argsRaw
               : (root.call && typeof root.call.argsRaw === 'string' ? root.call.argsRaw : '')
-            writes.push({ seq, raw })
-            continue
+            if (toolName === 'todo_write') {
+              writes.push({ seq, raw })
+              continue
+            }
+            if (SUBAGENT_TOOLS.has(toolName)) {
+              const title = extractSubagentTitleFromRaw(raw)
+              subagentCalls.push({
+                id: String(root.callId || root.id || node.id || ('sa-' + seq)),
+                seq,
+                title: title || (preferChinese() ? '协作子任务' : 'Subagent task'),
+                status: resolveSubagentStatus(node, root),
+              })
+              continue
+            }
           }
           if (isUserChatNode(node) && seq >= latestUserSeq) {
             latestUserSeq = seq
@@ -724,10 +978,15 @@ window.__ModuleLoader__.load({
         const latestPlanSeq = newest ? newest.seq : -Infinity
         const hasNewerUserTurn = latestUserSeq > latestPlanSeq && latestUserSeq !== -Infinity
         const recentRaws = writes.slice(-12).map(w => w.raw)
+        const activeSubagents = subagentCalls
+          .filter(item => latestUserSeq === -Infinity || item.seq >= latestUserSeq)
+          .slice(-8)
+          .map(({ id, title, status }) => ({ id, title, status }))
         return JSON.stringify({
           latestPlanRaw,
           hasNewerUserTurn,
           recentRaws,
+          subagents: activeSubagents,
         })
       } catch {
         return ''
@@ -747,10 +1006,10 @@ window.__ModuleLoader__.load({
 
     function parseChatSignal(signalStr, cacheRef) {
       if (typeof signalStr !== 'string' || signalStr === '') {
-        return { latestPlan: EMPTY, historyRounds: EMPTY, hasNewerUserTurn: false }
+        return { latestPlan: EMPTY, historyRounds: EMPTY, hasNewerUserTurn: false, subagents: EMPTY }
       }
       if (cacheRef.current.raw === signalStr) return cacheRef.current.value
-      let value = { latestPlan: EMPTY, historyRounds: EMPTY, hasNewerUserTurn: false }
+      let value = { latestPlan: EMPTY, historyRounds: EMPTY, hasNewerUserTurn: false, subagents: EMPTY }
       try {
         const parsed = JSON.parse(signalStr)
         const latestPlan = parseTodoRaw(parsed.latestPlanRaw)
@@ -773,10 +1032,14 @@ window.__ModuleLoader__.load({
           historyRounds.push({ items, archivedAt: 0 })
           if (historyRounds.length >= HISTORY_LIMIT) break
         }
+        const subagents = Array.isArray(parsed.subagents)
+          ? parsed.subagents.filter(s => s && typeof s.title === 'string')
+          : EMPTY
         value = {
           latestPlan,
           historyRounds: historyRounds.length > 0 ? historyRounds : EMPTY,
           hasNewerUserTurn: Boolean(parsed.hasNewerUserTurn),
+          subagents: subagents.length > 0 ? subagents : EMPTY,
         }
       } catch {
         // Keep safe empty fallback.
@@ -829,7 +1092,10 @@ window.__ModuleLoader__.load({
       ]
     }
 
-    function useWorkProgress(props, t) {
+    function useWorkProgress(props, t, prefs) {
+      const effectivePrefs = prefs || DEFAULT_PREFS
+      const showPrevEnabled = effectivePrefs.showPrevious !== false
+      const autoGroupEnabled = effectivePrefs.autoGroupActions !== false
       const todos = props.useProjection('todos')
       const running = props.useSession(snapshot => (snapshot ? snapshot.running === true : false))
       const blank = props.useSession(snapshot => (snapshot ? snapshot.blank === true : true))
@@ -900,7 +1166,7 @@ window.__ModuleLoader__.load({
         : (running && buf.items.length > 0 ? buf.items : EMPTY)
       const hasPlan = effectiveLive.length > 0
 
-      const hasPriorPlan = SHOW_PREVIOUS && (chatInfo.latestPlan.length > 0 || storedPlan.length > 0)
+      const hasPriorPlan = showPrevEnabled && (chatInfo.latestPlan.length > 0 || storedPlan.length > 0)
       const isSimpleMicroRunning = !hasPlan && running && (!hasPriorPlan || chatInfo.hasNewerUserTurn || buf.syntheticActive)
       const isSimpleMicroDone = !hasPlan && !running && buf.syntheticDone && !hasPriorPlan
 
@@ -916,7 +1182,7 @@ window.__ModuleLoader__.load({
       } else if (isSimpleMicroDone) {
         synthetic = true
         shown = buildSimpleMicroOutline(false, t)
-      } else if (SHOW_PREVIOUS) {
+      } else if (showPrevEnabled) {
         shown = chatInfo.latestPlan.length > 0 ? chatInfo.latestPlan : storedPlan
         stale = shown.length > 0
       }
@@ -929,11 +1195,11 @@ window.__ModuleLoader__.load({
         ? liveItems.map(item => `${item.content}\u0000${item.status}`).join('\u0001')
         : ''
       useEffect(() => {
-        if (!SHOW_PREVIOUS || !hasLiveProjection || planKey === savedPlanRef.current) return
+        if (!showPrevEnabled || !hasLiveProjection || planKey === savedPlanRef.current) return
         savedPlanRef.current = planKey
         writeStoredPlan(sessionKey, liveItems)
         setStoredPlan(liveItems)
-      }, [planKey, hasLiveProjection, sessionKey])
+      }, [planKey, hasLiveProjection, sessionKey, showPrevEnabled])
 
       const steps = []
       const activeSteps = []
@@ -964,7 +1230,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const actionHeavy = !synthetic && isActionHeavyPlan(steps)
+      const actionHeavy = autoGroupEnabled && !synthetic && isActionHeavyPlan(steps)
       const outlinePhases = actionHeavy ? groupIntoOutlinePhases(steps, t) : EMPTY
 
       const sig = synthetic ? '__micro__' : planSignature(shown)
@@ -1060,6 +1326,7 @@ window.__ModuleLoader__.load({
         etaMs,
         etaOverrun,
         history,
+        subagents: chatInfo.subagents || EMPTY,
         nowTick,
       }
     }
@@ -1310,6 +1577,26 @@ window.__ModuleLoader__.load({
       },
       h('circle', { cx: 8, cy: 8, r: 6, stroke: 'currentColor', strokeWidth: 1.4 }),
       h('circle', { cx: 8, cy: 8, r: 2.3, fill: 'currentColor' }))
+    }
+
+    function SoundGlyph(props) {
+      return h('svg', {
+        width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none',
+        'aria-hidden': true, focusable: 'false',
+      },
+      h('path', {
+        d: 'M3 6.2h2.4L8.6 3.5v9l-3.2-2.7H3z',
+        stroke: 'currentColor', strokeWidth: 1.35, strokeLinejoin: 'round',
+      }),
+      props.enabled
+        ? h('path', {
+          d: 'M10.8 5.6a3.2 3.2 0 0 1 0 4.8M12.5 3.9a5.6 5.6 0 0 1 0 8.2',
+          stroke: 'currentColor', strokeWidth: 1.35, strokeLinecap: 'round',
+        })
+        : h('path', {
+          d: 'M11 6l3 4M14 6l-3 4',
+          stroke: 'currentColor', strokeWidth: 1.35, strokeLinecap: 'round',
+        }))
     }
 
     /* =====================================================================
@@ -2234,7 +2521,7 @@ window.__ModuleLoader__.load({
 .pb-wp-phasesub[data-status="in_progress"] { color: var(--dsw-alias-label-primary); font-weight: 500; }
 
 /* ---------- Timeline Step List ---------- */
-.pb-wp-list { list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.pb-wp-list { list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .pb-wp .pb-wp-list > .pb-wp-step {
   position: relative;
   display: grid;
@@ -2258,8 +2545,8 @@ window.__ModuleLoader__.load({
   content: "";
   position: absolute;
   left: 17px;
-  top: 32px;
-  bottom: -10px;
+  top: 34px;
+  bottom: -8px;
   width: 2px;
   border-radius: 1px;
   background: var(--dsw-alias-border-l1);
@@ -2496,6 +2783,173 @@ window.__ModuleLoader__.load({
   white-space: nowrap;
 }
 
+/* ---------- Subagent / Teammate Collaboration Strip ---------- */
+.pb-wp-subbox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.pb-wp-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pb-wp-subtoggle {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.pb-wp-submeta {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pb-wp-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--dsw-alias-border-l1);
+}
+.pb-wp-subrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-primary);
+}
+.pb-wp-subdot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-business-primary);
+}
+.pb-wp-subrow[data-status="completed"] .pb-wp-subdot { background: var(--dsw-alias-state-success-primary); }
+.pb-wp-subrow[data-status="failed"] .pb-wp-subdot { background: var(--dsw-alias-state-error-primary, var(--dsw-alias-state-warning-primary)); }
+.pb-wp-subtitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pb-wp-substatus {
+  flex: none;
+  font-size: 10px;
+  line-height: 15px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+.pb-wp-subrow[data-status="in_progress"] .pb-wp-substatus {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+.pb-wp-subrow[data-status="completed"] .pb-wp-substatus {
+  color: var(--dsw-alias-state-success-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+}
+.pb-wp-subrow[data-status="failed"] .pb-wp-substatus {
+  color: var(--dsw-alias-state-error-primary, var(--dsw-alias-state-warning-primary));
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--dsw-alias-state-warning-primary)) 14%, transparent);
+}
+
+/* ---------- Native Settings Section ---------- */
+.pb-set {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 680px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+}
+.pb-set-head { display: flex; flex-direction: column; gap: 4px; }
+.pb-set-title { margin: 0; font-size: 18px; line-height: 24px; font-weight: 650; color: var(--dsw-alias-label-primary); }
+.pb-set-desc { margin: 0; font-size: 13px; line-height: 19px; color: var(--dsw-alias-label-secondary); }
+.pb-set-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.pb-set-cardhead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.pb-set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l1) 70%, transparent);
+}
+.pb-set-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.pb-set-label { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.pb-set-hint { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary); }
+.pb-set-num {
+  width: 72px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2, transparent);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.pb-set-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 8px; }
+.pb-set-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.pb-set-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.pb-set-btn-primary {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-inverse, var(--dsw-alias-bg-layer-1));
+}
+.pb-set-btn-primary:hover { opacity: 0.92; background: var(--dsw-alias-state-business-primary); }
+.pb-set-status { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+
 /* ---------- Narrow Sidebar Responsive Layout ---------- */
 @container pbwp (max-width: 320px) {
   .pb-wp-relay { grid-template-columns: minmax(0, 1fr); }
@@ -2539,7 +2993,8 @@ window.__ModuleLoader__.load({
 
     function ProgressBoard(props) {
       const t = makeT(props)
-      const view = useWorkProgress(props, t)
+      const [prefs] = useClientPrefs()
+      const view = useWorkProgress(props, t, prefs)
       const noteRef = useRef(null)
       const listRef = useRef(null)
       const [open, setOpen] = useState(() => !readCollapsedPref())
@@ -2562,6 +3017,8 @@ window.__ModuleLoader__.load({
           container.scrollTop = bottom - container.clientHeight
         }
       }, [view.activeIndex, view.total, open])
+
+      if (!prefs.dockEnabled) return null
 
       const { shown, steps, actionHeavy, outlinePhases, total, done, activeItem, activeStep, running, blank, stale, percent, isSingleMode, synthetic } = view
       const quiet = total === 0 && !running
@@ -2856,10 +3313,12 @@ window.__ModuleLoader__.load({
 
     function BoardPanel(props) {
       const t = makeT(props)
-      const view = useWorkProgress(props, t)
+      const [prefs, updatePrefs] = useClientPrefs()
+      const view = useWorkProgress(props, t, prefs)
       const sessionKey = props && props.sessionId !== undefined ? String(props.sessionId) : ''
 
       const [historyOpen, setHistoryOpen] = useState(false)
+      const [subagentsOpen, setSubagentsOpen] = useState(true)
       const [cursor, setCursor] = useState(-1)
       const [inspectedIdx, setInspectedIdx] = useState(-1)
       const [expandedPhase, setExpandedPhase] = useState(-1)
@@ -2873,6 +3332,7 @@ window.__ModuleLoader__.load({
       const jsonCopyTimer = useRef(0)
       const stepCopyTimer = useRef(0)
       const prevSessionRef = useRef(sessionKey)
+      const prevCueStateRef = useRef({ running: false, complete: false, interrupted: false, flagged: 0, session: sessionKey })
       const listRef = useRef(null)
 
       if (prevSessionRef.current !== sessionKey) {
@@ -2946,9 +3406,31 @@ window.__ModuleLoader__.load({
       }, [view.activeIndex, view.total, cursor, statusFilter])
 
       const label = t('title')
-      const { total, done, activeCount, pendingCount, steps, actionHeavy, outlinePhases, history, isSingleMode, synthetic } = view
+      const { total, done, activeCount, pendingCount, flaggedCount, steps, actionHeavy, outlinePhases, history, subagents, isSingleMode, synthetic } = view
       const empty = total === 0
       const complete = !empty && done === total
+
+      // Subtle Web Audio cues on genuine live transitions (opt-in, never fires on history/reload).
+      useEffect(() => {
+        const prev = prevCueStateRef.current
+        const sameSession = prev.session === sessionKey
+        if (prefs.soundEnabled && sameSession && !view.stale && !synthetic) {
+          if (prev.running && !view.running && complete && !prev.complete) {
+            playCue('completed')
+          } else if (prev.running && view.interrupted && !prev.interrupted) {
+            playCue('interrupted')
+          } else if (flaggedCount > prev.flagged && flaggedCount > 0) {
+            playCue('blocked')
+          }
+        }
+        prevCueStateRef.current = {
+          running: view.running,
+          complete,
+          interrupted: view.interrupted,
+          flagged: flaggedCount,
+          session: sessionKey,
+        }
+      }, [prefs.soundEnabled, sessionKey, view.running, view.stale, view.interrupted, complete, flaggedCount, synthetic])
       const live = view.running && !view.stale
       const state = view.stale ? 'stale' : complete ? 'done' : view.running ? 'running' : view.interrupted ? 'paused' : 'idle'
       const stateText = {
@@ -3198,6 +3680,19 @@ window.__ModuleLoader__.load({
           !empty && h('span', { className: 'pb-wp-badge', 'data-tone': state, key: complete ? 'done' : 'live' },
             h('i', { className: 'pb-wp-dot', 'aria-hidden': 'true' }), stateText)),
         h('div', { className: 'pb-wp-head-actions' },
+          h('button', {
+            type: 'button',
+            className: 'pb-wp-btn',
+            'data-active': prefs.soundEnabled ? 'true' : 'false',
+            'aria-pressed': prefs.soundEnabled ? 'true' : 'false',
+            'aria-label': prefs.soundEnabled ? tx('soundOn', '提示音已开启（点击静音）') : tx('soundOff', '提示音已关闭（点击开启）'),
+            title: prefs.soundEnabled ? tx('soundOn', '提示音已开启（点击静音）') : tx('soundOff', '提示音已关闭（点击开启）'),
+            onClick: () => {
+              const nextOn = !prefs.soundEnabled
+              updatePrefs({ soundEnabled: nextOn })
+              if (nextOn) playCue('completed')
+            },
+          }, h('span', { className: 'pb-wp-btn-ico', 'aria-hidden': 'true' }, h(SoundGlyph, { enabled: prefs.soundEnabled }))),
           history.length > 0 && h('button', {
             type: 'button',
             className: 'pb-wp-btn pb-wp-histbtn',
@@ -3362,6 +3857,37 @@ window.__ModuleLoader__.load({
             },
             filteredSteps.map((step, pos) => renderStepRow(step, pos))))),
 
+      // 5B. Collapsible Subagent / Teammate Collaboration Strip
+      !historyOpen && prefs.subagentsEnabled && Array.isArray(subagents) && subagents.length > 0 && h('div', { className: 'pb-wp-subbox' },
+        h('div', { className: 'pb-wp-subhead' },
+          h('button', {
+            type: 'button',
+            className: 'pb-wp-subtoggle',
+            'aria-expanded': subagentsOpen ? 'true' : 'false',
+            onClick: () => setSubagentsOpen(v => !v),
+          },
+          h(ChevronGlyph, { open: subagentsOpen }),
+          h('span', null, tx('subagentsTitle', '协作子任务'))),
+          h('span', { className: 'pb-wp-submeta' }, (() => {
+            const subRun = subagents.filter(s => s.status === 'in_progress').length
+            const subDone = subagents.filter(s => s.status === 'completed').length
+            return subRun > 0
+              ? `${subDone}/${subagents.length} · ${tx('subagentsRunning', '{n} 个运行中', { n: subRun })}`
+              : `${subDone}/${subagents.length}`
+          })())),
+        subagentsOpen && h('div', { className: 'pb-wp-sublist' },
+          subagents.map((sa, idx) => h('div', {
+            key: sa.id || String(idx),
+            className: 'pb-wp-subrow',
+            'data-status': sa.status,
+          },
+          h('span', { className: 'pb-wp-subdot', 'aria-hidden': 'true' }),
+          h('span', { className: 'pb-wp-subtitle', title: sa.title }, sa.title),
+          h('span', { className: 'pb-wp-substatus' },
+            sa.status === 'completed'
+              ? tx('subagentDone', '已完成')
+              : (sa.status === 'failed' ? tx('subagentFailed', '异常') : tx('subagentRunning', '运行中'))))))),
+
       // 6. Session History View
       historyOpen && h(HistoryView, { history, tx, t }),
 
@@ -3384,6 +3910,138 @@ window.__ModuleLoader__.load({
     }
 
     /* =====================================================================
+     * Surface 3: Native Settings Page (`settings.section`) — Hot Config UI
+     * ===================================================================== */
+
+    function SettingsPage(props) {
+      const t = makeT(props || {})
+      const tx = (key, fallback, vars) => formatCopy(t, key, fallback, vars)
+      const [prefs, updatePrefs] = useClientPrefs()
+      const [hostCfg, setHostCfg] = useState(() => ({ ...DEFAULT_HOST_CONFIG }))
+      const [hostReady, setHostReady] = useState(false)
+      const [saving, setSaving] = useState(false)
+      const [statusMsg, setStatusMsg] = useState('')
+
+      useEffect(() => {
+        if (typeof fetch !== 'function') return
+        let alive = true
+        fetch(HOST_CONFIG_ENDPOINT, { method: 'GET', cache: 'no-store' })
+          .then(res => (res && res.ok ? res.json() : null))
+          .then(data => {
+            if (!alive || !data || !data.config) return
+            setHostCfg({ ...DEFAULT_HOST_CONFIG, ...data.config })
+            setHostReady(true)
+          })
+          .catch(() => { /* Host route optional in offline/test environments */ })
+        return () => { alive = false }
+      }, [])
+
+      const saveHost = resetFlag => {
+        if (typeof fetch !== 'function') {
+          setStatusMsg(tx('hostOfflineMsg', '当前环境未连接 Host 热配置接口'))
+          return
+        }
+        setSaving(true)
+        setStatusMsg('')
+        fetch(HOST_CONFIG_ENDPOINT, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(resetFlag ? { reset: true } : { patch: hostCfg }),
+        })
+          .then(res => (res && res.ok ? res.json() : null))
+          .then(data => {
+            setSaving(false)
+            if (data && data.ok && data.config) {
+              setHostCfg({ ...DEFAULT_HOST_CONFIG, ...data.config })
+              setHostReady(true)
+              setStatusMsg(tx('savedMsg', '已保存并即时生效（无需重启）。'))
+            } else {
+              setStatusMsg(tx('saveFailMsg', '保存失败，请确认 Host 端已加载。'))
+            }
+          })
+          .catch(() => {
+            setSaving(false)
+            setStatusMsg(tx('saveFailMsg', '保存失败，请确认 Host 端已加载。'))
+          })
+      }
+
+      const toggleRow = (labelText, hintText, checked, onChange, extra) => h('div', { className: 'pb-set-row' },
+        h('div', { className: 'pb-set-info' },
+          h('span', { className: 'pb-set-label' }, labelText),
+          hintText ? h('span', { className: 'pb-set-hint' }, hintText) : null),
+        extra || null,
+        h('input', {
+          type: 'checkbox',
+          checked: Boolean(checked),
+          onChange: event => onChange(Boolean(event && event.target && event.target.checked)),
+        }))
+
+      const numberRow = (labelText, value, min, max, onChange) => h('div', { className: 'pb-set-row' },
+        h('div', { className: 'pb-set-info' },
+          h('span', { className: 'pb-set-label' }, labelText)),
+        h('input', {
+          type: 'number',
+          className: 'pb-set-num',
+          min,
+          max,
+          step: 1,
+          value: String(value),
+          onChange: event => {
+            const n = Number(event && event.target ? event.target.value : value)
+            if (Number.isFinite(n)) onChange(Math.max(min, Math.min(max, Math.round(n))))
+          },
+        }))
+
+      return h('section', { className: 'pb-set', 'aria-label': tx('settingsTitle', '工作进度面板') },
+        h('style', null, PB_WP_CSS),
+        h('div', { className: 'pb-set-head' },
+          h('h2', { className: 'pb-set-title' }, tx('settingsTitle', '工作进度面板')),
+          h('p', { className: 'pb-set-desc' }, tx('settingsDesc', '配置工作台展示、轻提示音与 Host 端大纲规范。'))),
+        h('div', { className: 'pb-set-card' },
+          h('h3', { className: 'pb-set-cardhead' }, tx('settingsUiCard', '界面与提示音（即时生效）')),
+          toggleRow(tx('prefDock', '显示输入框上方轻量进度条'), tx('prefDockHint', ''), prefs.dockEnabled, v => updatePrefs({ dockEnabled: v })),
+          toggleRow(tx('prefPrev', '保留上一轮任务大纲'), tx('prefPrevHint', ''), prefs.showPrevious, v => updatePrefs({ showPrevious: v })),
+          toggleRow(tx('prefAutoGroup', '长动作清单自动归组'), tx('prefAutoGroupHint', ''), prefs.autoGroupActions, v => updatePrefs({ autoGroupActions: v })),
+          toggleRow(tx('prefSubagents', '显示协作子代理进度区'), tx('prefSubagentsHint', ''), prefs.subagentsEnabled, v => updatePrefs({ subagentsEnabled: v })),
+          toggleRow(
+            tx('prefSound', '启用完成 / 中断 / 阻塞轻提示音'),
+            tx('prefSoundHint', ''),
+            prefs.soundEnabled,
+            v => updatePrefs({ soundEnabled: v }),
+            h('button', {
+              type: 'button',
+              className: 'pb-set-btn',
+              onClick: () => playCue('completed'),
+            }, tx('testSound', '试听提示音')),
+          )),
+        h('div', { className: 'pb-set-card' },
+          h('h3', { className: 'pb-set-cardhead' }, tx('settingsHostCard', 'Host 端大纲规范与守护（热更新，免重启）')),
+          toggleRow(tx('hostOutline', '开局短句大纲规范'), tx('hostOutlineHint', ''), hostCfg.outlinePolicy, v => setHostCfg(c => ({ ...c, outlinePolicy: v }))),
+          toggleRow(tx('hostGuard', '启用 Host 端进度守护总开关'), tx('hostGuardHint', ''), hostCfg.guardEnabled, v => setHostCfg(c => ({ ...c, guardEnabled: v }))),
+          toggleRow(tx('hostRescue', '漏立大纲一次性补救提醒'), tx('hostRescueHint', ''), hostCfg.rescueMissingOutline, v => setHostCfg(c => ({ ...c, rescueMissingOutline: v }))),
+          numberRow(tx('hostRescueCalls', '触发漏纲补救的工具调用数'), hostCfg.rescueCallThreshold, 1, 20, v => setHostCfg(c => ({ ...c, rescueCallThreshold: v }))),
+          numberRow(tx('hostStepTh', '久未更新提醒步数阈值'), hostCfg.stepThreshold, 1, 50, v => setHostCfg(c => ({ ...c, stepThreshold: v }))),
+          numberRow(tx('hostCallTh', '久未更新提醒工具调用阈值'), hostCfg.callThreshold, 1, 100, v => setHostCfg(c => ({ ...c, callThreshold: v }))),
+          toggleRow(tx('hostAutoComplete', '回合正常结束自动收口遗留项'), tx('hostAutoCompleteHint', ''), hostCfg.autoCompleteOnTurnEnd, v => setHostCfg(c => ({ ...c, autoCompleteOnTurnEnd: v }))),
+          h('div', { className: 'pb-set-actions' },
+            h('button', {
+              type: 'button',
+              className: 'pb-set-btn pb-set-btn-primary',
+              disabled: saving,
+              onClick: () => saveHost(false),
+            }, saving ? tx('savingBtn', '保存中…') : tx('saveBtn', '保存 Host 配置')),
+            h('button', {
+              type: 'button',
+              className: 'pb-set-btn',
+              disabled: saving,
+              onClick: () => saveHost(true),
+            }, tx('resetBtn', '恢复默认')),
+            statusMsg
+              ? h('span', { className: 'pb-set-status' }, statusMsg)
+              : (!hostReady ? h('span', { className: 'pb-set-status' }, tx('hostOfflineMsg', '')) : null))))
+    }
+
+    /* =====================================================================
      * Module Exports & Host Registration
      * ===================================================================== */
 
@@ -3391,6 +4049,7 @@ window.__ModuleLoader__.load({
       name: 'progress-board',
       inject: ['slots', 'locale'],
       HistoryView,
+      SettingsPage,
       summarizeStep,
       summarizeRound,
       normalizeStatus,
@@ -3398,6 +4057,11 @@ window.__ModuleLoader__.load({
       planJsonSnapshot,
       isActionHeavyPlan,
       groupIntoOutlinePhases,
+      playCue,
+      readClientPrefs,
+      writeClientPrefs,
+      selectChatSignal,
+      parseChatSignal,
       apply(ctx) {
         if (typeof window !== 'undefined') {
           window.__DSH_PROGRESS_BOARD = { version: BUILD_VERSION }
@@ -3474,6 +4138,17 @@ window.__ModuleLoader__.load({
               return ctx.slots.register(cell, BoardEntry)
             }
           })
+        }
+
+        if (ctx.slots && typeof ctx.slots.inject === 'function') {
+          try {
+            ctx.slots.inject('settings.section', () => ctx.slots.register({
+              name: 'settings.section',
+              id: 'progress-board',
+              order: 35,
+              label: () => (preferChinese() ? DICT.zh.title : DICT.en.title),
+            }, SettingsPage))
+          } catch { /* settings slot optional on minimal profiles */ }
         }
       },
     }

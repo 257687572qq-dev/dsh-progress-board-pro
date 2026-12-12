@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Work progress board",
-    "description": "DSH task outline & progress workbench (v3.0): injects a concise short-sentence outline policy via native systemPrompt.section before step 1 of every turn (complex & simple tasks alike) without polluting chat text; pairs with a clean short-sentence distiller, automatic action-log grouping (Outline/Details switch), prompt-echo-free simple-task micro-outline, and a complete right-sidebar workbench with KPIs, step-pace ETA, Done -> Now -> Next relay, inspector, and 5-round restart-resilient history.",
+    "description": "DSH task outline & progress workbench (v3.1): turn-start systemPrompt.section short-sentence outline policy, native live Settings page (no restart), zero-dep Web Audio completion cues, collapsible subagent collaboration strip, read-only progressAnchor export for compaction plugins, plus full right-sidebar workbench.",
     "detail": "docs/DETAIL.md"
   }
 }

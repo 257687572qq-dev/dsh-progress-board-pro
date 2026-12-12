@@ -1,8 +1,17 @@
 # dsh-progress-board-pro
 
-[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 增强型实时工作进度面板（v3.0）：**开局短句大纲规范（`systemPrompt.section`）+ 碎片动作自动归组 + 简单任务零复读微大纲 + 右侧完整工作台 + Host 端守护**。
+[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 增强型实时工作进度面板（v3.1）：**开局短句大纲规范（`systemPrompt.section`）+ 原生可视化热配置设置页 + 零依赖轻提示音 + 协作子代理进度聚合 + 只读 `progressAnchor` 压缩锚点 + 右侧完整工作台**。
 
-![工作进度面板预览](docs/preview.svg)
+<table>
+  <tr>
+    <th width="50%">深色模式（组件真实渲染预览）</th>
+    <th width="50%">浅色模式（组件真实渲染预览）</th>
+  </tr>
+  <tr>
+    <td><img src="docs/preview-dark.png" alt="深色模式工作台与设置页预览" /></td>
+    <td><img src="docs/preview-light.png" alt="浅色模式工作台与设置页预览" /></td>
+  </tr>
+</table>
 
 ---
 
@@ -24,6 +33,10 @@
 - **动态稳定性与可选 Host 端守护（`index.js`）**：
   - 前端切会话自动隔离、活跃回合瞬态空投影抗闪屏、状态别名归一化、错误边界支持一键重试；
   - 后端零依赖守护：若跳过大纲连续执行 2 次工具，自动一次性提醒补齐 2–4 条短句大纲；久未同步状态时温和提醒；回合正常收尾时自动完成遗留未闭合项（严格避开中止、人工确认提问、排队续轮与未动工计划）。
+- **原生可视化设置页（热更新、免重启）**：内置 DSH **设置 → 工作进度** 页面，界面与提示音开关本地即时生效，Host 端大纲规范与守护阈值通过 `/progress-board/config` 热更新落盘，**无需重启 DSH 即可在下一步生效**。
+- **零依赖 Web Audio 轻提示音（默认关闭）**：纯浏览器原生 Web Audio 合成轻柔三音符完成琶音、中断下行音与阻塞提醒音，右侧栏顶部支持一键静音/开启，设置页支持试听。
+- **协作子代理（Subagent）进度聚合区**：当会话派发 `subagent` / `subagent_fork` / `task` 等子代理时，右侧工作台自动展示可折叠的协作子任务进度条与运行/完成/异常状态；单代理会话自动隐藏、零视觉干扰。
+- **只读 `progressAnchor` 双平面锚点（面向压缩插件）**：通过 Cordis Service（`ctx.get('progressAnchor')`）与只读 HTTP（`GET /progress-board/anchor?sessionId=<id>`）向第三方上下文压缩插件提供冻结版任务大纲、完成度、ETA 与子代理状态，长会话压缩后不丢进度。
 - **原生主题与严格隐私**：100% 使用 DSH `--dsw-alias-*` 令牌适配浅色/深色主题与窄栏（≥260px）；零外部依赖、零网络请求、不展示工具名列表、不读取或翻译模型思考原文。
 
 ---
@@ -55,7 +68,7 @@ dsh plugin --profile web add github:257687572qq-dev/dsh-progress-board-pro
 前往本仓库 **Releases** 页面下载 `dsh-progress-board-pro-<version>.tgz`（无需解压）：
 
 ```bash
-dsh plugin --profile desktop add ./dsh-progress-board-pro-3.0.0.tgz
+dsh plugin --profile desktop add ./dsh-progress-board-pro-3.1.0.tgz
 ```
 
 或在 DSH 的 **Plugins → Add plugin** 中直接指向下载的 `.tgz` 路径。
@@ -96,21 +109,23 @@ dsh plugin --profile desktop remove dsh-progress-board-pro
 
 ---
 
-## 可调参数
+## 可调参数与生态接口
 
-### 前端配置（`client.js` 顶部常量）
+> **推荐方式**：安装后直接在 DSH 界面打开 **设置 → 工作进度**，所有界面开关与 Host 端阈值均可可视化热调整，**无需手动改文件、无需重启 DSH**。
 
-| 常量 | 默认值 | 说明 |
+### 前端配置（设置页即时生效 / `client.js` 默认常量）
+
+| 参数 / 常量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `DOCK_ENABLED` | `true` | 是否同时在输入框上方显示轻量进度条；设为 `false` 仅保留右侧工作台 |
+| `dockEnabled` (`DOCK_ENABLED`) | `true` | 是否在输入框上方显示轻量进度条；关闭后仅保留右侧工作台 |
+| `showPrevious` (`SHOW_PREVIOUS`) | `true` | 无新计划时是否保留上一轮大纲（标注 `上一轮`） |
+| `autoGroupActions` | `true` | 6 条以上细粒度动作清单是否自动归组为 ≤4 个大纲阶段 |
+| `subagentsEnabled` | `true` | 是否在右侧工作台展示协作子代理进度聚合区 |
+| `soundEnabled` | `false` | 是否启用 Web Audio 零依赖轻提示音（完成 / 中断 / 阻塞） |
 | `CELL_ID` | `'todo'` | 输入框上方槽位 ID（`'todo'` 替换内置清单，自定义 ID 则并排显示） |
-| `SHOW_PREVIOUS` | `true` | 无新计划时是否保留上一轮大纲（标注 `上一轮`） |
-| `DEFAULT_COLLAPSED` | `false` | 顶部栏首次默认是否折叠（点击后会记住个人偏好） |
-| `COMPACT_LIMIT` | `22` | 顶部折叠态任务标题最大展示字符数 |
 | `HISTORY_LIMIT` | `5` | 历史视图保留的最近轮次数 |
-| `KEY_HINT_FROM` | `8` | 达到多少条步骤时显示键盘快捷键提示 |
 
-### Host 端守护配置（可选，在 profile 的 `cordis.patch.yml` 覆盖）
+### Host 端配置（设置页热更新 / 或在 profile 的 `cordis.patch.yml` 覆盖默认值）
 
 ```yaml
 - id: progress-board
@@ -124,6 +139,11 @@ dsh plugin --profile desktop remove dsh-progress-board-pro
     autoCompleteOnTurnEnd: true # 回合正常结束且执行过工具后，自动收口遗留未完成项
 ```
 
+### 给第三方压缩插件的只读 `progressAnchor` 契约（v1）
+
+- **同进程 Cordis Service**：`ctx.get('progressAnchor')?.get(sessionId)` / `.list()` / `.formatLine(anchor)`（`version === 1`）
+- **只读 HTTP 接口**：`GET /progress-board/anchor?sessionId=<id>`（不传 `sessionId` 返回全部活跃会话列表）
+
 ---
 
 ## 本地校验与开发
@@ -131,7 +151,7 @@ dsh plugin --profile desktop remove dsh-progress-board-pro
 零构建步骤、零第三方依赖，仅需 Node.js ≥ 18：
 
 ```bash
-npm test              # 87 项离线验收 + Host 守护与大纲规范单元测试
+npm test              # 105+ 项离线验收 + Host 守护 / 热配置 / 锚点单元测试
 npm run audit         # CSS 零冗余类名审计
 npm run check:release # 发布一致性闸门（包名 / patch / ModuleLoader / 版本 / 导出文件）
 npm run pack:tgz      # 跑完发布闸门并生成可安装 .tgz 包

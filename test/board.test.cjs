@@ -15,6 +15,7 @@
  *
  *   node test/board.test.cjs
  */
+process.env.DSH_PROGRESS_BOARD_NO_DISK = '1'
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -63,7 +64,8 @@ globalThis.localStorage = {
   removeItem(key) { this.data.delete(key) },
 }
 
-new Function('window', 'require', code)({ __ModuleLoader__: { load(definition) { loaded = definition } } })
+const mockWindow = { __ModuleLoader__: { load(definition) { loaded = definition } } }
+new Function('window', 'require', code)(mockWindow)
 const mod = loaded.factory((name) => {
   if (name === 'react') return React
   throw new Error('unexpected require: ' + name)
@@ -146,10 +148,13 @@ mod.apply({
 const cell = registrations[0].options
 
 console.log('registration')
-check('one entry registered', registrations.length === 1)
+check('registers dock and settings section', registrations.length === 2, registrations.length)
 check('occupies the shipped todo cell', cell.id === 'todo', cell.id)
 check('declares its locale namespace', cell.locale === 'progress-board', cell.locale)
 check('label is Chinese for a Chinese reader', cell.label() === '工作进度', cell.label())
+const settingsReg = registrations.find(r => r.options && r.options.name === 'settings.section')
+check('registers native settings.section entry', Boolean(settingsReg) && settingsReg.options.id === 'progress-board')
+check('settings section label is localized', Boolean(settingsReg) && settingsReg.options.label() === '工作进度')
 
 // --- error boundary -------------------------------------------------------
 console.log('error boundary')
@@ -315,10 +320,10 @@ globalThis.navigator = { clipboard: { writeText(value) { jsonCopied = value; ret
 const jsonBtn = findAll(panelBody, n => n.type === 'button' && n.props['aria-label'] === '复制 JSON 快照')[0]
 check('panel provides JSON snapshot export button', jsonBtn !== null && jsonBtn !== undefined)
 if (jsonBtn) jsonBtn.props.onClick()
-check('JSON snapshot is valid structured JSON (v3.0.0)', (() => {
+check('JSON snapshot is valid structured JSON (v3.1.0)', (() => {
   try {
     const obj = JSON.parse(jsonCopied)
-    return obj && obj.version === '3.0.0' && obj.metrics && obj.metrics.total === 3 && obj.steps.length === 3
+    return obj && obj.version === '3.1.0' && obj.metrics && obj.metrics.total === 3 && obj.steps.length === 3
   } catch { return false }
 })())
 
@@ -616,6 +621,152 @@ check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') 
   emit('session/event', fakeSession, { seq: 22, type: 'tool/call', data: { name: 'bash' } })
   emit('agent/turn-stopping', { agent: { session: fakeSession, inbox: { nextStep: [] } }, turn: 3, signal: { aborted: true } })
   check('never auto-completes aborted turns', appended.length === 0)
+
+  // --- v3.1 settings page, prefs, sound cues, subagents -------------------
+  console.log('v3.1 settings, sound cues & subagents')
+  mod.writeClientPrefs({ dockEnabled: true, showPrevious: true, soundEnabled: false, subagentsEnabled: true, autoGroupActions: true })
+  const settingsTree = render(mod.SettingsPage, { t: k => k })
+  check('SettingsPage renders native pb-set root and two config cards',
+    find(settingsTree, 'pb-set') !== null && findAll(settingsTree, n => n.props.className === 'pb-set-card').length === 2)
+  mod.writeClientPrefs({ dockEnabled: false })
+  const hiddenDock = render(registrations[0].C, base)
+  check('disabling dockEnabled hides composer dock immediately', hiddenDock === null || find(hiddenDock, 'pb-root') === null)
+  mod.writeClientPrefs({ dockEnabled: true })
+
+  // Web Audio sound cues
+  const playedFreqs = []
+  mockWindow.AudioContext = function MockAudioContext() {
+    this.currentTime = 0
+    this.destination = {}
+    this.createOscillator = () => ({
+      type: 'sine',
+      frequency: { setValueAtTime: (f) => playedFreqs.push(f) },
+      connect() {},
+      start() {},
+      stop() {},
+    })
+    this.createGain = () => ({
+      gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+      connect() {},
+    })
+    this.close = () => {}
+  }
+  check('playCue schedules 3 notes for completed chime', mod.playCue('completed') === true && playedFreqs.length === 3)
+  playedFreqs.length = 0
+  check('playCue schedules 2 notes for interrupted chime', mod.playCue('interrupted') === true && playedFreqs.length === 2)
+  playedFreqs.length = 0
+  check('playCue schedules 2 notes for blocked chime', mod.playCue('blocked') === true && playedFreqs.length === 2)
+  delete mockWindow.AudioContext
+  check('playCue fails silently when Web Audio is unavailable', mod.playCue('completed') === false)
+
+  // Subagent collaboration strip
+  const subChat = {
+    nodes: {
+      values: () => [
+        { kind: 'tool-call', anchorSeq: 1, data: { root: { name: 'subagent', callId: 'old-sa', argsRaw: JSON.stringify({ Role: 'Old Turn Worker' }), status: 'completed' } } },
+        { kind: 'user', anchorSeq: 2, data: { text: '开始 v3.1 升级' } },
+        { kind: 'tool-call', anchorSeq: 3, data: { root: { name: 'todo_write', argsRaw: JSON.stringify({ todos: plan }) } } },
+        { kind: 'tool-call', anchorSeq: 4, data: { root: { name: 'subagent', callId: 'sa-1', argsRaw: JSON.stringify({ Role: 'Visual QA Inspector' }), status: 'running' } } },
+        { kind: 'tool-call', anchorSeq: 5, data: { root: { name: 'subagent_fork', callId: 'sa-2', argsRaw: JSON.stringify({ description: '核对宿主 API 签名' }), status: 'completed' } } },
+        { kind: 'tool-call', anchorSeq: 6, data: { root: { name: 'task', callId: 'sa-3', argsRaw: JSON.stringify({ title: '检查离线包依赖' }), isError: true } } },
+      ],
+    },
+  }
+  const subPanel = render(panelElement.type, {
+    ...panelElement.props,
+    sessionId: 'subagent-session',
+    useProjection: () => plan,
+    useSession: s => s({ running: true }),
+    useChat: s => s(subChat),
+  })
+  const subBox = find(subPanel, 'pb-wp-subbox')
+  check('renders collapsible subagent collaboration strip for current turn only',
+    subBox !== null && findAll(subBox, n => n.props.className === 'pb-wp-subrow').length === 3)
+  check('subagent strip excludes prior-turn subagents and shows running count',
+    !texts(subBox).join(' ').includes('Old Turn Worker') && texts(subBox).join(' ').includes('1/3'))
+  mod.writeClientPrefs({ subagentsEnabled: false })
+  const subHiddenPanel = render(panelElement.type, {
+    ...panelElement.props,
+    sessionId: 'subagent-session',
+    useProjection: () => plan,
+    useSession: s => s({ running: true }),
+    useChat: s => s(subChat),
+  })
+  check('hides subagent strip cleanly when subagentsEnabled is false', find(subHiddenPanel, 'pb-wp-subbox') === null)
+  mod.writeClientPrefs({ subagentsEnabled: true })
+
+  // --- v3.1 host live config HTTP & read-only progressAnchor ---------------
+  console.log('v3.1 host live config & progressAnchor')
+  const providedServices = new Map()
+  const routes = new Map()
+  const v31Handlers = new Map()
+  const v31Sections = []
+  const v31Session = { id: 'sess-anchor-1', snapshotEvents: () => [], append() {} }
+  const v31Todos = [
+    { content: '梳理宿主接口', status: 'completed' },
+    { content: '实现热配置与锚点', status: 'in_progress' },
+    { content: '补充测试并打包', status: 'pending' },
+  ]
+  const v31Agent = {
+    session: v31Session,
+    tools: { has: n => n === 'todo_write' },
+    ctx: { systemPrompt: { section: def => v31Sections.push(def) } },
+  }
+  const v31Scope = {
+    agents: { list: () => [v31Agent] },
+    sessions: { list: () => [v31Session] },
+    sessionProjections: { stateOf: (_s, k) => (k === 'todos' ? v31Todos : undefined) },
+    webServer: { register: def => { routes.set(def.path, def.handler); return () => routes.delete(def.path) } },
+    on(evt, fn) { v31Handlers.set(evt, fn) },
+  }
+  hostMod.apply({
+    provide(key, val) { providedServices.set(key, val) },
+    get(key) { return providedServices.get(key) },
+    inject(deps, cb) {
+      if (deps.includes('agents')) cb({ agents: v31Scope.agents, on: v31Scope.on })
+      else if (deps.includes('sessions')) cb(v31Scope)
+      else if (deps.includes('webServer')) cb({ webServer: v31Scope.webServer })
+    },
+  }, { persistConfig: false, stepThreshold: 2 })
+
+  const anchorSvc = providedServices.get('progressAnchor')
+  check('provides read-only progressAnchor Cordis service (v1)', Boolean(anchorSvc) && anchorSvc.version === 1)
+  v31Handlers.get('session/event')(v31Session, { seq: 1, type: 'turn/start', data: { turn: 1 }, timestamp: 1000 })
+  v31Handlers.get('session/event')(v31Session, { seq: 2, type: 'step/start', data: { step: 1 }, timestamp: 2000 })
+  v31Handlers.get('session/event')(v31Session, { seq: 3, type: 'todo/write', data: { todos: v31Todos }, timestamp: 3000 })
+  v31Handlers.get('session/event')(v31Session, { seq: 4, type: 'tool/call', data: { name: 'subagent', callId: 'c1', arguments: '{"Role":"Auditor"}' }, timestamp: 4000 })
+  const anchor = anchorSvc.get('sess-anchor-1', 63000)
+  check('progressAnchor exposes board summary, ETA and subagents',
+    anchor && anchor.board.summary.total === 3 && anchor.board.summary.done === 1 && anchor.board.summary.percent === 33 && anchor.subagents.running === 1 && anchor.time.etaBasis === 'todo')
+  check('formatAnchorLine produces compact compaction line',
+    anchorSvc.formatLine(anchor).includes('33% 1/3') && anchorSvc.formatLine(anchor).includes('ETA'))
+
+  // HTTP GET /progress-board/anchor & GET/POST /progress-board/config
+  const callRoute = async (routePath, method, url, body) => {
+    let status = 0
+    let text = ''
+    const handler = routes.get(routePath)
+    await handler({ method, url: url || routePath, body }, {
+      writeHead(s) { status = s },
+      end(b) { text = b },
+    })
+    return { status, json: text ? JSON.parse(text) : null }
+  }
+  const anchorHttp = await callRoute('/progress-board/anchor', 'GET', '/progress-board/anchor?sessionId=sess-anchor-1&now=63000')
+  check('GET /progress-board/anchor returns live session anchor JSON',
+    anchorHttp.status === 200 && anchorHttp.json.sessionId === 'sess-anchor-1' && anchorHttp.json.board.summary.percent === 33)
+  const anchorMethodErr = await callRoute('/progress-board/anchor', 'POST', '/progress-board/anchor')
+  check('non-GET on /progress-board/anchor returns 405', anchorMethodErr.status === 405)
+
+  const cfgGet = await callRoute('/progress-board/config', 'GET')
+  check('GET /progress-board/config exposes live config', cfgGet.status === 200 && cfgGet.json.config.outlinePolicy === true)
+  check('outline policy active before hot toggle', v31Sections[0].text().includes('todo_write'))
+  const cfgPost = await callRoute('/progress-board/config', 'POST', '/progress-board/config', { patch: { outlinePolicy: false, stepThreshold: 5 } })
+  check('POST /progress-board/config updates runtime config without restart',
+    cfgPost.status === 200 && cfgPost.json.ok === true && cfgPost.json.config.outlinePolicy === false && cfgPost.json.config.stepThreshold === 5)
+  check('disabling outlinePolicy via HTTP immediately silences systemPrompt.section', v31Sections[0].text() === '')
+  const cfgReset = await callRoute('/progress-board/config', 'POST', '/progress-board/config', { reset: true })
+  check('reset restores default Host config immediately', cfgReset.status === 200 && cfgReset.json.config.outlinePolicy === true && v31Sections[0].text().includes('todo_write'))
 
   console.log(failures === 0 ? '\nPASS' : `\nFAILED (${failures})`)
   process.exit(failures === 0 ? 0 : 1)
