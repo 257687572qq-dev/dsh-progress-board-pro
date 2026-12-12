@@ -1,35 +1,53 @@
 /**
- * Host half of `dsh-progress-board-pro` (v2.0).
+ * Host half of `dsh-progress-board-pro` (v3.0.0).
  *
- * Mounts the bundle so the Web client module (`./client`) is discovered, AND
- * optionally activates a lightweight, zero-dependency Todo Progress Guard
- * (adapted from the MIT-licensed `dsh-todo-progress-guard` pattern):
+ * Solves the root cause of fragmented/missing progress outlines in DSH at the
+ * source (BEFORE step 1 of every turn), with zero runtime dependencies:
  *
- * 1. Mid-turn sync reminder (`tools/post-execute`): when a long tool-heavy turn
- *    owns an incomplete todo list and runs several steps/calls without calling
- *    `todo_write`, injects one compact collapsible reminder so the UI panel
- *    never freezes on step 1.
- * 2. Turn-end stranded-task completion (`agent/turn-stopping`): when a turn
- *    finishes normally after real tool work, finalizes leftover `in_progress` /
- *    `pending` items as `completed` via a clean `todo/write` event.
+ * 1. Turn-Start Outline Policy (`systemPrompt.section`):
+ *    Injects a concise, outcome-oriented `todo_write` planning discipline into
+ *    the system prompt before the very first model step — covering BOTH complex
+ *    tasks and simple tasks. Instructs the model to write short milestone
+ *    sentences (6-16 chars) and forbids raw tool-action chatter (e.g.
+ *    "读取/编辑/注入/采集/运行命令") or polluting visible chat text.
+ *    Automatically yields (returns `''`) when `todo_write` is disabled (e.g. by
+ *    the official Timeline plugin).
  *
- * Safety & compatibility guarantees:
- * - Zero runtime dependencies (works identically from `link:` or npm install).
- * - Optional service injection (`ctx.inject(['sessions', 'sessionProjections'], ...)`):
- *   gracefully no-ops in minimal compositions or if disabled via config.
- * - Never auto-completes aborted turns, interrupted replies, queued nextStep
- *   steering, interactive human-wait tools (`ask_user_question`, `exit_plan_mode`),
- *   or untouched plans that never ran any work tools.
- * - Yields automatically if a step fails to find `todo_write` (e.g. when
- *   official Timeline plugin replaces todo tools).
+ * 2. Missing-Outline Rescue & Stale-Sync Nudge (`tools/post-execute`):
+ *    - If a turn runs 2+ work tools without having called `todo_write` yet,
+ *      injects one concise notice asking for a 2-4 item short-sentence outline.
+ *    - If an incomplete outline hasn't been updated after `stepThreshold` steps
+ *      or `callThreshold` work tool calls, injects one compact sync reminder.
+ *
+ * 3. Safe Turn-End Completion (`agent/turn-stopping`):
+ *    When a turn closes normally after real tool work, finalizes leftover
+ *    `in_progress` / `pending` items as `completed` via a clean `todo/write`
+ *    snapshot (strictly skipping aborted turns, interrupted replies, queued
+ *    steering, interactive human-wait tools, or untouched plans).
  */
 
 export const name = 'progress-board'
 
 const REMINDER_SOURCE_KIND = 'progress-board-reminder'
+const OUTLINE_RESCUE_KIND = 'progress-board-outline-rescue'
 const INTERACTIVE_STOP_TOOLS = new Set(['ask_user_question', 'exit_plan_mode'])
-const DEFAULT_STEP_THRESHOLD = 3
-const DEFAULT_CALL_THRESHOLD = 6
+const DEFAULT_STEP_THRESHOLD = 2
+const DEFAULT_CALL_THRESHOLD = 4
+const DEFAULT_RESCUE_CALL_THRESHOLD = 2
+
+/**
+ * Concise, high-compliance system prompt section injected via DSH's native
+ * `systemPrompt.section` API before step 1 of every turn.
+ */
+export const OUTLINE_POLICY = [
+  '【工作进度大纲规范】',
+  '凡需要执行具体任务（含简单排查、修改、分析或带步骤的解答，纯寒暄闲聊除外），动工前第 1 步优先或并行调用 `todo_write` 给出清晰的任务规划大纲：',
+  '1. 只写「任务目标与里程碑大纲」，严禁写底层工具动作流水（禁止出现「读取/编辑/注入/采集/探测/运行命令/并行 A」等碎片词）。',
+  '2. 每条用 6–16 字简洁短句表达清晰阶段，例：「核查目标配置现状」「重构侧边栏大纲视图」「运行测试并确认生效」。',
+  '3. 简单任务给 2–3 条精简短句大纲（如「核查目标现状」「完成修改并验证」）；复杂任务给 3–6 条核心阶段。',
+  '4. 每推进或完成一个阶段，立刻调用 `todo_write` 更新状态（已完成标 `completed`，当前项标 `in_progress`），最终回复前全部标 `completed`。',
+  '5. 不要在回复正文中复述本规范或额外输出「阶段 k/N」模板文字，进度统一由 `todo_write` 呈现。',
+].join('\n')
 
 function deepFreeze(value) {
   if (value === null || typeof value !== 'object') return value
@@ -46,7 +64,7 @@ function hasIncompleteTodos(todos) {
   return Array.isArray(todos) && todos.some(item => item !== null && item.status !== 'completed')
 }
 
-function createReminderMessage(text, summary) {
+function createNoticeMessage(kind, text, summary) {
   const id = (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function')
     ? globalThis.crypto.randomUUID()
     : `pb-rem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -55,20 +73,27 @@ function createReminderMessage(text, summary) {
     role: 'user',
     content: [{ type: 'text', text }],
     source: {
-      kind: REMINDER_SOURCE_KIND,
+      kind,
       form: 'notice',
       summary,
     },
   })
 }
 
+function formatOutlineRescueText() {
+  return [
+    '进度大纲补全提醒：本轮已开始执行操作但尚未建立任务大纲。',
+    '请在下一步并行调用 `todo_write`，用 2–4 条 6–16 字的清晰短句列出本轮规划大纲（只写任务阶段目标，不要写底层读写/命令动作），并标出当前 `in_progress` 项。',
+  ].join('\n')
+}
+
 function formatReminderText(todos, stepsSince, callsSince) {
   const done = todos.filter(item => item && item.status === 'completed').length
   const lines = todos.map((item, idx) => `${idx + 1}. [${item.status}] ${item.content}`).join('\n')
   return [
-    `Progress sync reminder (${done}/${todos.length} completed; ${stepsSince} step(s) / ${callsSince} tool call(s) since last todo_write):`,
+    `进度同步提醒（已完成 ${done}/${todos.length}；距上次更新已过 ${stepsSince} 步 / ${callsSince} 次调用）：`,
     lines,
-    'If any item above is now completed or in progress, call `todo_write` with the COMPLETE updated list alongside your next tool call, or mark completed tasks before your final reply.',
+    '如有阶段已完成或切换，请在下一步并行调用 `todo_write` 更新完整大纲状态（保持简洁短句）；最终回复前请将已完成项全部标为 `completed`。',
   ].join('\n')
 }
 
@@ -76,8 +101,8 @@ function formatReminderSummary(todos) {
   const done = todos.filter(item => item && item.status === 'completed').length
   const active = todos.find(item => item && item.status === 'in_progress')
   return active === undefined
-    ? `${done}/${todos.length} completed`
-    : `${done}/${todos.length} completed · ${active.content}`
+    ? `${done}/${todos.length} 已完成`
+    : `${done}/${todos.length} 已完成 · ${active.content}`
 }
 
 function createEmptyState() {
@@ -86,6 +111,7 @@ function createEmptyState() {
     openTurn: null,
     openStep: null,
     lastTodos: null,
+    workToolsBeforeTodo: 0,
     workToolsAfterFirstTodo: 0,
     stepsSinceTodoWrite: 0,
     callsSinceTodoWrite: 0,
@@ -93,6 +119,7 @@ function createEmptyState() {
     seenPostExecuteInStep: 0,
     currentStepHasTodoWrite: false,
     currentStepReminded: false,
+    outlineRescuedTurn: null,
     lastStepHadInteractiveStop: false,
     lastAssistantInterrupted: false,
   }
@@ -102,6 +129,7 @@ function resetForTurn(state, turn) {
   state.openTurn = turn
   state.openStep = null
   state.lastTodos = null
+  state.workToolsBeforeTodo = 0
   state.workToolsAfterFirstTodo = 0
   state.stepsSinceTodoWrite = 0
   state.callsSinceTodoWrite = 0
@@ -169,10 +197,14 @@ function advanceState(state, event) {
         state.currentStepHasTodoWrite = true
         state.stepsSinceTodoWrite = 0
         state.callsSinceTodoWrite = 0
-      } else if (typeof toolName === 'string' && state.lastTodos !== null) {
-        state.workToolsAfterFirstTodo += 1
-        if (!state.currentStepHasTodoWrite && hasIncompleteTodos(state.lastTodos)) {
-          state.callsSinceTodoWrite += 1
+      } else if (typeof toolName === 'string') {
+        if (state.lastTodos === null) {
+          state.workToolsBeforeTodo += 1
+        } else {
+          state.workToolsAfterFirstTodo += 1
+          if (!state.currentStepHasTodoWrite && hasIncompleteTodos(state.lastTodos)) {
+            state.callsSinceTodoWrite += 1
+          }
         }
         if (INTERACTIVE_STOP_TOOLS.has(toolName)) {
           state.lastStepHadInteractiveStop = true
@@ -209,6 +241,84 @@ function prependContext(ours, theirs) {
   return [ours, ...(Array.isArray(theirs) ? theirs : [])]
 }
 
+function hasTodoTool(agent) {
+  if (!agent || !agent.tools || typeof agent.tools.has !== 'function') return true
+  try {
+    return agent.tools.has('todo_write')
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Attach the always-on Turn-Start Outline Policy via DSH's native
+ * `systemPrompt.section` service (per-agent when `agents` is available, with
+ * global `ctx.systemPrompt` fallback). Yields silently if `todo_write` is off.
+ */
+function attachOutlinePolicy(ctx, rawConfig = {}) {
+  const policyEnabled = typeof rawConfig?.outlinePolicy === 'boolean' ? rawConfig.outlinePolicy : true
+  if (!policyEnabled) return
+
+  const boundAgents = new WeakSet()
+
+  function bindOneAgent(agent) {
+    if (!agent || boundAgents.has(agent)) return
+    const sp = agent.ctx && agent.ctx.systemPrompt
+    if (!sp || typeof sp.section !== 'function') return
+    boundAgents.add(agent)
+    const reg = () => sp.section({
+      name: 'progress-board-outline-policy',
+      order: 515,
+      text: () => (hasTodoTool(agent) ? OUTLINE_POLICY : ''),
+    })
+    try {
+      if (typeof agent.ctx.effect === 'function') agent.ctx.effect(reg)
+      else reg()
+    } catch { /* ignore duplicate or disposed agent */ }
+  }
+
+  let usedAgentScope = false
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['agents'], scope => {
+        usedAgentScope = true
+        try {
+          if (typeof scope.agents?.list === 'function') {
+            for (const agent of scope.agents.list()) bindOneAgent(agent)
+          }
+        } catch { /* ignore */ }
+        if (typeof scope.on === 'function') {
+          scope.on('agent/created', payload => {
+            bindOneAgent(payload && payload.agent ? payload.agent : payload)
+          })
+        }
+      })
+    } catch { /* optional service */ }
+
+    // Fallback: global systemPrompt service if per-agent binding is absent.
+    try {
+      ctx.inject(['systemPrompt'], scope => {
+        if (usedAgentScope) return
+        if (scope.systemPrompt && typeof scope.systemPrompt.section === 'function') {
+          const reg = () => scope.systemPrompt.section({
+            name: 'progress-board-outline-policy',
+            order: 515,
+            text: () => OUTLINE_POLICY,
+          })
+          if (typeof scope.effect === 'function') scope.effect(reg)
+          else reg()
+        }
+      })
+    } catch { /* optional service */ }
+  } else if (ctx.systemPrompt && typeof ctx.systemPrompt.section === 'function') {
+    ctx.systemPrompt.section({
+      name: 'progress-board-outline-policy',
+      order: 515,
+      text: () => OUTLINE_POLICY,
+    })
+  }
+}
+
 function attachProgressGuard(scope, rawConfig = {}) {
   if (!scope || !scope.sessions || typeof scope.on !== 'function') return
   const guardEnabled = typeof rawConfig?.guardEnabled === 'boolean' ? rawConfig.guardEnabled : true
@@ -216,6 +326,10 @@ function attachProgressGuard(scope, rawConfig = {}) {
 
   const stepThreshold = positiveInteger(rawConfig?.stepThreshold, DEFAULT_STEP_THRESHOLD)
   const callThreshold = positiveInteger(rawConfig?.callThreshold, DEFAULT_CALL_THRESHOLD)
+  const rescueCallThreshold = positiveInteger(rawConfig?.rescueCallThreshold, DEFAULT_RESCUE_CALL_THRESHOLD)
+  const rescueMissingOutline = typeof rawConfig?.rescueMissingOutline === 'boolean'
+    ? rawConfig.rescueMissingOutline
+    : true
   const autoCompleteOnTurnEnd = typeof rawConfig?.autoCompleteOnTurnEnd === 'boolean'
     ? rawConfig.autoCompleteOnTurnEnd
     : true
@@ -264,10 +378,7 @@ function attachProgressGuard(scope, rawConfig = {}) {
     const agent = exec?.agent
     if (!agent || !agent.session) return downstream
     if (exec.parent !== undefined) return downstream
-    // Yield if todo_write is unavailable (e.g. official Timeline replaced todo tools).
-    if (typeof agent.tools?.has === 'function' && !agent.tools.has('todo_write')) {
-      return downstream
-    }
+    if (!hasTodoTool(agent)) return downstream
 
     const session = agent.session
     const state = stateFor(session)
@@ -280,6 +391,31 @@ function attachProgressGuard(scope, rawConfig = {}) {
     }
 
     const todos = currentTodos(session, state)
+
+    // Case A: Model started executing tools without writing any outline yet -> rescue once per turn.
+    if (!Array.isArray(todos) || todos.length === 0) {
+      const alreadyRescued = state.openTurn !== null && state.outlineRescuedTurn === state.openTurn
+      const toolCount = Math.max(state.workToolsBeforeTodo, state.seenPostExecuteInStep)
+      if (rescueMissingOutline && !alreadyRescued && toolCount >= rescueCallThreshold) {
+        state.outlineRescuedTurn = state.openTurn
+        state.currentStepReminded = true
+        const notice = createNoticeMessage(OUTLINE_RESCUE_KIND, formatOutlineRescueText(), '补全任务大纲')
+        if (downstream && downstream.kind === 'block') {
+          return {
+            kind: 'block',
+            feedback: downstream.feedback,
+            additionalContexts: prependContext(notice, downstream.additionalContexts),
+          }
+        }
+        return {
+          ...(downstream || {}),
+          additionalContexts: prependContext(notice, downstream?.additionalContexts),
+        }
+      }
+      return downstream
+    }
+
+    // Case B: Outline exists and has incomplete items -> nudge sync once threshold hits.
     if (!hasIncompleteTodos(todos)) return downstream
 
     const hitStep = state.stepsSinceTodoWrite >= stepThreshold
@@ -292,7 +428,8 @@ function attachProgressGuard(scope, rawConfig = {}) {
     state.stepsSinceTodoWrite = 0
     state.callsSinceTodoWrite = 0
 
-    const reminder = createReminderMessage(
+    const reminder = createNoticeMessage(
+      REMINDER_SOURCE_KIND,
       formatReminderText(todos, stepsSince, callsSince),
       formatReminderSummary(todos),
     )
@@ -340,6 +477,7 @@ function attachProgressGuard(scope, rawConfig = {}) {
 
 export function apply(ctx, rawConfig = {}) {
   if (!ctx || typeof ctx !== 'object') return
+  attachOutlinePolicy(ctx, rawConfig)
   if (typeof ctx.inject === 'function') {
     ctx.inject(['sessions', 'sessionProjections'], scope => {
       attachProgressGuard(scope, rawConfig)

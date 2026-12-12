@@ -1,6 +1,6 @@
 # dsh-progress-board-pro
 
-[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 增强型实时工作进度面板（v2.0）：**输入框上方轻量雷达 + 右侧边栏完整会话工作台 + 简单任务单步自适应 + 可选 Host 端防卡死守护**。
+[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 增强型实时工作进度面板（v3.0）：**开局短句大纲规范（`systemPrompt.section`）+ 碎片动作自动归组 + 简单任务零复读微大纲 + 右侧完整工作台 + Host 端守护**。
 
 ![工作进度面板预览](docs/preview.svg)
 
@@ -8,21 +8,22 @@
 
 ## 核心特性
 
-- **清晰的工作步骤总结**：自动剥离冗余编号（`1.`、`Step 2:`、`- [ ]`），将长任务拆分为「核心主标题 + 执行要点」并标注轻量语义阶段（`排查分析` / `方案规划` / `开发实现` / `测试验证` / `整理交付`）；顶部自动生成一句话本轮执行总结。
-- **简单任务智能单步切换**：无 `todo_write` 的简单问答/快捷任务或仅 1 项待办时，自动切换为「单步聚焦视图」，告别空状态或旧大纲误导；任务扩展为多步规划时自动无缝升级。
+- **开局第 0 秒短句大纲规范（Host `systemPrompt.section`）**：通过 DSH 原生系统提示注入服务在每轮第 1 步前生效，引导模型动工前优先调用 `todo_write` 规划 6–16 字的清晰阶段短句（覆盖复杂与简单任务），严禁输出「读取/编辑/注入/采集/探测/运行命令」等底层工具动作流水，且绝不污染聊天正文；检测到官方时间线插件接管 `todo_write` 时自动静默让位。
+- **短句提炼与碎片自动归组**：自动剥离冗余编号（`1.`、`Step 2:`）及动作前缀（`编辑 ...：`、`并行 A：`）提炼清爽目标短句；遇到 6 条以上的细粒度动作清单时，自动折叠归组为 ≤4 个里程碑阶段，右侧工作台支持 **「大纲 / 明细」一键切换**。
+- **简单任务零复读微大纲 / 单步聚焦**：无 `todo_write` 的极简回合绝不复读用户原话、绝不堆工具计数，自动展示清爽的 3 步微大纲（`理解任务目标 → 分析并处理当前任务 → 整理输出最终回复`），并在收到 `todo_write` 时零延迟切换；仅 1 项待办时展示专属单步聚焦卡。
 - **双面分工、互不重复**：
-  - **输入框上方折叠条**：极简实时进度条 + 精炼步骤标题 + 折叠偏好本地记忆 + 一键跳转右侧完整面板。
+  - **输入框上方折叠条**：极简实时进度条 + 精炼短句标题 + 折叠偏好本地记忆 + 一键跳转右侧完整面板。
   - **右侧边栏完整工作台（`开始 → 工作进度`）**：
     - 本轮智能总结 + 完成度 + **三态 KPI 指标**（已完成 / 进行中 / 待开始）+ 实时耗时与基于真实步速的 **ETA / 已超预估提示**；
     - 可点击跳转对应步骤的**分段进度条**；
     - **当前焦点与上下文接力卡**（`刚完成 → 当前执行 → 下一步`），支持多任务并行高亮；
-    - **状态筛选胶囊**（全部 / 进行中 / 待开始 / 已完成）+ 点击任意步骤（或按 `Space`）展开**内联详情检查器**；
+    - **大纲 / 明细视图切换** + **状态筛选胶囊**（全部 / 进行中 / 待开始 / 已完成）+ 点击任意步骤（或按 `Space`）展开**内联详情检查器**；
     - 失败/阻塞标记识别（`⚠` / `✗` / `❌` / `阻塞：`）与回合中断提示；
     - 一键复制 **Markdown 进度报告** 或导出 **JSON 快照**；
     - **跨重启可恢复的 5 轮历史归档**（同时从 `localStorage` 与会话历史恢复，自动提炼每轮主题，支持单轮复制）。
 - **动态稳定性与可选 Host 端守护（`index.js`）**：
   - 前端切会话自动隔离、活跃回合瞬态空投影抗闪屏、状态别名归一化、错误边界支持一键重试；
-  - 后端零依赖可选守护：长回合久未更新待办时温和提醒，回合正常收尾时自动完成遗留未闭合项（严格避开中止、人工确认提问、排队续轮与未动工计划，且检测到官方时间线插件接管 `todo_write` 时自动让位）。
+  - 后端零依赖守护：若跳过大纲连续执行 2 次工具，自动一次性提醒补齐 2–4 条短句大纲；久未同步状态时温和提醒；回合正常收尾时自动完成遗留未闭合项（严格避开中止、人工确认提问、排队续轮与未动工计划）。
 - **原生主题与严格隐私**：100% 使用 DSH `--dsw-alias-*` 令牌适配浅色/深色主题与窄栏（≥260px）；零外部依赖、零网络请求、不展示工具名列表、不读取或翻译模型思考原文。
 
 ---
@@ -54,7 +55,7 @@ dsh plugin --profile web add github:257687572qq-dev/dsh-progress-board-pro
 前往本仓库 **Releases** 页面下载 `dsh-progress-board-pro-<version>.tgz`（无需解压）：
 
 ```bash
-dsh plugin --profile desktop add ./dsh-progress-board-pro-2.0.0.tgz
+dsh plugin --profile desktop add ./dsh-progress-board-pro-3.0.0.tgz
 ```
 
 或在 DSH 的 **Plugins → Add plugin** 中直接指向下载的 `.tgz` 路径。
@@ -114,9 +115,12 @@ dsh plugin --profile desktop remove dsh-progress-board-pro
 ```yaml
 - id: progress-board
   config:
-    guardEnabled: true          # 设为 false 可关闭 Host 端提醒与自动收口，仅保留纯前端面板
-    stepThreshold: 3            # 连续 N 步未更新未完成待办时温和提醒
-    callThreshold: 6            # 累计 N 次工具调用未更新待办时温和提醒
+    outlinePolicy: true         # 设为 false 可关闭开局 systemPrompt.section 短句大纲规范
+    guardEnabled: true          # 设为 false 可关闭 Host 端漏纲补救、进度提醒与自动收口
+    rescueMissingOutline: true  # 跳过大纲执行工具后，是否一次性提醒补齐 2–4 条短句大纲
+    rescueCallThreshold: 2      # 触发漏纲补救的工具调用次数阈值
+    stepThreshold: 2            # 连续 N 步未更新未完成待办时温和提醒
+    callThreshold: 4            # 累计 N 次工具调用未更新待办时温和提醒
     autoCompleteOnTurnEnd: true # 回合正常结束且执行过工具后，自动收口遗留未完成项
 ```
 
@@ -127,7 +131,7 @@ dsh plugin --profile desktop remove dsh-progress-board-pro
 零构建步骤、零第三方依赖，仅需 Node.js ≥ 18：
 
 ```bash
-npm test              # 77 项离线验收 + Host 守护单元测试
+npm test              # 87 项离线验收 + Host 守护与大纲规范单元测试
 npm run audit         # CSS 零冗余类名审计
 npm run check:release # 发布一致性闸门（包名 / patch / ModuleLoader / 版本 / 导出文件）
 npm run pack:tgz      # 跑完发布闸门并生成可安装 .tgz 包

@@ -1,25 +1,22 @@
 /**
- * Live progress board (v2.0) — the Web half of `dsh-progress-board-pro`.
+ * Live progress board (v3.0.0) — the Web half of `dsh-progress-board-pro`.
+ *
+ * Plan-First Outline Architecture:
+ * - Paired with `index.js` (which injects a Turn-Start short-sentence outline
+ *   policy via DSH's native `systemPrompt.section` BEFORE step 1), this UI
+ *   focuses strictly on crisp, scannable task outlines — never echoing raw
+ *   user prompts, never dumping low-level tool-call lists, and never scraping
+ *   or displaying model reasoning.
  *
  * Two complementary surfaces powered by one shared state & stability engine:
- * 1. Composer dock (`conversation.input.dock`, lightweight radar):
- *    compact progress bar, concise step titles, clear single-line status
- *    summary, and smart single-step collapse for simple tasks.
- * 2. Right sidebar (`sidebar.right.pane.tab`, full session work console):
- *    executive progress summary, 3-state KPI metrics & elapsed timer,
- *    interactive segmented bar, adaptive Single-Step Focus Card vs. Multi-Step
- *    Focus + Context Relay (Done -> Now -> Next), filterable structured step
- *    timeline with inline step inspector, and merged multi-round history.
- *
- * Data comes strictly from state the Client already owns:
- * - `useProjection('todos')` — live durable plan projection (`todo_write`).
- * - `useSession(...)`        — whether a Turn is running, and whether blank.
- * - `useChat(...)`           — loaded conversation nodes for recovering prior
- *                              plans/rounds and detecting a new simple turn.
- *
- * Guardrails: never renders tool-name lists, never reads/displays/translates
- * model reasoning, adds zero network or model requests, and uses only DSH
- * design tokens so Light & Dark themes remain native.
+ * 1. Composer dock (`conversation.input.dock`, lightweight live radar):
+ *    concise headline (`已完成/总数 · 当前短句`), progress bar, compact step
+ *    outline, persisted collapse preference, and 1-click jump to sidebar.
+ * 2. Right sidebar (`sidebar.right.pane.tab`, full session outline workbench):
+ *    executive 1-line summary, 3-state KPI strip, honest step-pace ETA,
+ *    clickable segmented bar, Done -> Now -> Next context relay, automatic
+ *    Outline/Detail grouping for action-heavy lists, filterable short-sentence
+ *    steps with inline inspector, Markdown/JSON export, and 5-round history.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-progress-board-pro',
@@ -28,52 +25,42 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useEffect, useRef, useState } = React
 
-    /**
-     * Tunables — edit, save, and reload DSH to customize.
-     */
-    /** Cell occupied above composer (`'todo'` replaces shipped checklist). */
+    /** Tunables — edit, save, and reload DSH to customize. */
     const CELL_ID = 'todo'
-    /** Keep the finished outline on screen (marked 上一轮) until a new turn/plan lands. */
     const SHOW_PREVIOUS = true
-    /** Render the composer dock collapsed on mount. */
     const DEFAULT_COLLAPSED = false
-    /** Longest headline kept in the collapsed composer dock header. */
-    const COMPACT_LIMIT = 22
-    /** Right-sidebar tab type & id contributed by this bundle. */
+    const COMPACT_LIMIT = 20
     const TAB_KIND = 'progress-board'
     const TAB_ID = 'dsh-progress-board-pro/panel'
-    /** Also render the compact radar above the composer. */
     const DOCK_ENABLED = true
-    /** Client locale namespace. */
     const NS = 'progress-board'
-    /** Storage keys (scoped per session). */
     const STORAGE_PREFIX = 'dsh.progress-board.plan.'
     const HISTORY_PREFIX = 'dsh.progress-board.history.'
     const COLLAPSED_KEY = 'dsh.progress-board.collapsed'
-    const BUILD_VERSION = '2.0.0'
-    /** Maximum finished rounds archived in localStorage / shown in history. */
+    const BUILD_VERSION = '3.0.0'
     const HISTORY_LIMIT = 5
-    /** List length from which the keyboard shortcut hint is shown. */
     const KEY_HINT_FROM = 8
-    /** Marker pattern for blocked/failed steps (adapted from dsh-todo-progress-hud). */
-    const FLAGGED_MARKER = /^(?:[\s]*[⚠✗❌]|\[(?:blocked|failed|error)\]|(?:阻塞|失败|异常)\s*[:：])/iu
+    const MAX_OUTLINE_PHASES = 4
 
-    /** Frozen empty array fallback. */
+    /** Marker pattern for blocked/failed steps. */
+    const FLAGGED_MARKER = /^(?:[\s]*[⚠✗❌]|\[(?:blocked|failed|error)\]|(?:阻塞|失败|异常)\s*[:：])/iu
+    /** Low-level action-chatter prefix pattern (cleaned into concise outcome title). */
+    const LOW_LEVEL_ACTION_PREFIX = /^(?:采集|探测|访问|编辑|写入|读取|统计|注入|运行命令|执行命令|回写|并行\s*[A-Za-z0-9]?|串行\s*[A-Za-z0-9]?|空窗\s*\d*[sm]?)\s*(?:[:：\-—]\s*|\s+)/iu
+
     const EMPTY = []
 
-    /** Bilingual copy dictionary. */
     const DICT = {
       en: {
         title: 'Work progress',
         statusPending: 'Pending',
         statusActive: 'In progress',
         statusDone: 'Completed',
-        thinkingNow: 'Working on the current request',
+        thinkingNow: 'Working through the current task',
         idleLine: 'Nothing running in this turn',
         working: 'Working',
         previous: 'Previous',
         noPlan: 'Ready for tasks',
-        emptyHint: 'Simple tasks automatically appear as a single live step; multi-step plans expand into a full workflow.',
+        emptyHint: 'Task outlines appear here automatically for both quick and multi-step work.',
         current: 'Current',
         copy: 'Copy outline',
         copyReport: 'Copy report',
@@ -92,38 +79,40 @@ window.__ModuleLoader__.load({
         statePaused: 'Interrupted',
         stateDone: 'All done',
         stateStale: 'Previous',
-        stateSingle: 'Single step',
-        staleNotice: 'Showing the previous round outline. No new plan has been recorded yet.',
-        interruptedNotice: 'Turn ended with incomplete steps. You can ask the agent to continue from where it stopped.',
+        staleNotice: 'Showing the previous round outline. No new task plan yet.',
+        interruptedNotice: 'Turn ended with incomplete steps. Send a follow-up to continue.',
         flaggedBadge: 'Attention',
         etaPrefix: 'ETA ~{eta}',
         etaOverrun: 'Over ETA',
         parallelActive: 'Parallel · {n} active steps',
-        singleBadge: 'Single step',
-        singleDefaultTitle: 'Handling current request',
-        singleDoneTitle: 'Current single-step task completed',
-        singleRunningHint: 'Auto-switched to single-step focus for a quick task. If the agent expands into multiple steps, the full workflow appears automatically.',
-        singleDoneHint: 'Single-step task finished cleanly. Start a new prompt or switch to History to review earlier rounds.',
-        singleKicker: 'Quick task · Single-step mode',
+        singleBadge: 'Quick task',
+        singleDefaultTitle: 'Handle current request',
+        singleDoneTitle: 'Quick task completed',
+        singleRunningHint: 'Focused single-step view. Expands automatically if the plan grows.',
+        singleDoneHint: 'Task finished cleanly. Start a new request or check History.',
+        singleKicker: 'Quick task · Focused step',
+        microStep1: 'Understand goal & context',
+        microStep2: 'Process current task',
+        microStep3: 'Prepare final response',
         doneLabel: 'Done',
         activeLabel: 'Active',
         pendingLabel: 'Pending',
-        elapsedLabel: 'Elapsed',
         currentStep: 'Active · Step {n} of {total}',
         nextUpStep: 'Next up · Step {n} of {total}',
         allDoneLine: 'All {total} steps completed',
         noActive: 'No active step right now',
-        listTitle: 'Workflow steps',
-        overviewTitle: 'Session summary',
-        focusTitle: 'Current focus',
+        listTitle: 'Task outline',
+        overviewTitle: 'Progress summary',
         prevDoneLabel: 'Just finished',
         nextPendingLabel: 'Up next',
-        viewCurrent: 'Current',
         historyLabel: 'History',
         historyTitle: 'Round history',
         historyRound: 'Round -{n}',
-        historyEmpty: 'No archived rounds yet. Completed multi-step plans are kept here automatically.',
+        historyEmpty: 'No archived rounds yet. Previous task outlines are saved here automatically.',
         backToCurrent: 'Current',
+        viewOutline: 'Outline',
+        viewDetail: 'Details',
+        outlineGroupedHint: 'Auto-grouped {total} granular items into {phases} clear milestones.',
         filterAll: 'All',
         filterActive: 'Active',
         filterPending: 'Pending',
@@ -131,25 +120,24 @@ window.__ModuleLoader__.load({
         filterEmpty: 'No steps match this filter.',
         keyHint: '↑↓ Select · Space Detail · Enter Copy',
         detailOriginal: 'Full description',
-        detailSubtitle: 'Execution detail',
         detailStepMeta: 'Step {n} of {total}',
         phaseAnalyze: 'Analyze',
         phasePlan: 'Plan',
         phaseBuild: 'Build',
         phaseVerify: 'Verify',
         phaseDeliver: 'Deliver',
-        execMultiRunning: 'Step {n}/{total} in progress: {task}',
+        phaseGeneral: 'Execute',
+        execMultiRunning: 'Step {n}/{total}: {task}',
         execMultiBetween: '{done}/{total} done · Next: {task}',
-        execMultiDone: 'All {total} steps completed cleanly',
+        execMultiDone: 'All {total} outline steps completed',
         execMultiIdlePartial: '{done}/{total} done · {remaining} remaining',
         execStale: 'Previous round ({done}/{total} completed)',
-        execSingleRunning: 'Running single-step task: {task}',
-        execSingleDone: 'Single-step task completed: {task}',
+        execSingleRunning: 'Working on: {task}',
+        execSingleDone: 'Completed: {task}',
         execSublineCounts: '{done} done · {active} active · {pending} pending',
-        dockSingleRunning: 'Single step · {task}',
-        dockSingleDone: 'Single step done · {task}',
+        dockSingleRunning: 'Quick · {task}',
+        dockSingleDone: 'Done · {task}',
         dockAllDone: 'All {total} steps completed',
-        dockPausedPartial: 'Paused · {done}/{total} completed',
         roundSummaryPrefix: '{done}/{total} done',
         showSteps: 'Show steps',
         hideSteps: 'Hide steps',
@@ -159,12 +147,12 @@ window.__ModuleLoader__.load({
         statusPending: '待开始',
         statusActive: '进行中',
         statusDone: '已完成',
-        thinkingNow: '正在处理当前请求',
+        thinkingNow: '正在推进当前任务',
         idleLine: '本轮暂无进行中的动作',
-        working: '正在工作',
+        working: '正在处理',
         previous: '上一轮',
         noPlan: '等待任务开始',
-        emptyHint: '简单任务会自动切换为单步执行视图；复杂多步规划将自动展开完整工作流面板。',
+        emptyHint: '无论是简单任务还是复杂规划，任务大纲与步骤进度都会自动清晰呈现。',
         current: '当前',
         copy: '复制大纲',
         copyReport: '复制报告',
@@ -183,38 +171,40 @@ window.__ModuleLoader__.load({
         statePaused: '已中断',
         stateDone: '全部完成',
         stateStale: '上一轮',
-        stateSingle: '单步模式',
-        staleNotice: '当前展示的是上一轮任务大纲，本轮尚未生成新的多步计划。',
-        interruptedNotice: '本轮在任务未全部完成时已停止，可继续发消息让智能体接着推进。',
+        staleNotice: '当前展示的是上一轮任务大纲，本轮尚未生成新规划。',
+        interruptedNotice: '本轮在任务未全部完成时已停止，可继续发消息接着推进。',
         flaggedBadge: '阻塞/异常',
         etaPrefix: '预计剩 ~{eta}',
         etaOverrun: '已超预估',
         parallelActive: '并行执行 · {n} 项任务进行中',
         singleBadge: '单步',
-        singleDefaultTitle: '处理当前请求',
-        singleDoneTitle: '当前单步任务已完成',
-        singleRunningHint: '已为简单任务自动切换至单步聚焦模式；若后续拆分为多步规划，面板将无缝升级为完整步骤清单。',
-        singleDoneHint: '单步任务已顺利结束。可继续发起新指令，或切换「历史」回看此前轮次。',
-        singleKicker: '简单任务 · 单步执行',
+        singleDefaultTitle: '处理当前任务目标',
+        singleDoneTitle: '当前任务已完成',
+        singleRunningHint: '精简单步聚焦视图；如任务拆分为多步大纲将自动无缝展开。',
+        singleDoneHint: '任务已顺利完成。可发起新任务，或切换「历史」回看此前轮次。',
+        singleKicker: '精简任务 · 单步目标',
+        microStep1: '理解任务目标',
+        microStep2: '分析并处理当前任务',
+        microStep3: '整理输出最终回复',
         doneLabel: '已完成',
         activeLabel: '进行中',
         pendingLabel: '待开始',
-        elapsedLabel: '耗时',
         currentStep: '当前执行 · 第 {n}/{total} 步',
         nextUpStep: '待执行 · 第 {n}/{total} 步',
         allDoneLine: '全部 {total} 项步骤已完成',
         noActive: '暂无进行中的步骤',
-        listTitle: '工作步骤',
-        overviewTitle: '本轮总结',
-        focusTitle: '当前焦点',
+        listTitle: '任务大纲',
+        overviewTitle: '本轮总览',
         prevDoneLabel: '刚完成',
         nextPendingLabel: '下一步',
-        viewCurrent: '当前',
         historyLabel: '历史',
         historyTitle: '历史轮次',
         historyRound: '上 {n} 轮',
-        historyEmpty: '还没有历史轮次。完成或被新计划替换的多步工作流会自动归档到这里。',
+        historyEmpty: '还没有历史轮次。完成或被替换的任务大纲会自动归档到这里。',
         backToCurrent: '回到当前',
+        viewOutline: '大纲',
+        viewDetail: '明细',
+        outlineGroupedHint: '已自动将 {total} 条细粒度动作归组为 {phases} 个清晰大纲阶段。',
         filterAll: '全部',
         filterActive: '进行中',
         filterPending: '待开始',
@@ -222,35 +212,31 @@ window.__ModuleLoader__.load({
         filterEmpty: '当前筛选下没有步骤。',
         keyHint: '↑↓ 选择 · 空格详情 · Enter 复制',
         detailOriginal: '完整描述',
-        detailSubtitle: '执行要点',
         detailStepMeta: '第 {n} 步 / 共 {total} 步',
         phaseAnalyze: '排查分析',
         phasePlan: '方案规划',
-        phaseBuild: '开发实现',
+        phaseBuild: '实施构建',
         phaseVerify: '测试验证',
         phaseDeliver: '整理交付',
+        phaseGeneral: '推进执行',
         execMultiRunning: '正推进第 {n}/{total} 步：{task}',
         execMultiBetween: '已完成 {done}/{total} 步，下一步：{task}',
-        execMultiDone: '本轮 {total} 项工作步骤已全部完成',
+        execMultiDone: '本轮 {total} 项任务大纲已全部完成',
         execMultiIdlePartial: '已完成 {done}/{total} 步，尚余 {remaining} 步待处理',
-        execStale: '上一轮结果回顾（已完成 {done}/{total} 步）',
-        execSingleRunning: '正在执行单步任务：{task}',
-        execSingleDone: '单步任务已完成：{task}',
+        execStale: '上一轮大纲回顾（已完成 {done}/{total} 步）',
+        execSingleRunning: '正在推进：{task}',
+        execSingleDone: '已完成：{task}',
         execSublineCounts: '已完成 {done} · 进行中 {active} · 待开始 {pending}',
-        dockSingleRunning: '单步执行 · {task}',
-        dockSingleDone: '单步已完成 · {task}',
+        dockSingleRunning: '单步 · {task}',
+        dockSingleDone: '已完成 · {task}',
         dockAllDone: '全部 {total} 项任务已完成',
-        dockPausedPartial: '已暂停 · 已完成 {done}/{total}',
         roundSummaryPrefix: '完成 {done}/{total}',
         showSteps: '展开步骤',
         hideSteps: '收起步骤',
       },
     }
 
-    /** Optional host sidebar navigation hook captured during `apply`. */
     let openSidebarTab = null
-
-    /** Read active locale from host context, set during `apply`. */
     let readLocale = () => 'en'
 
     function fallbackT(key) {
@@ -313,13 +299,9 @@ window.__ModuleLoader__.load({
     }
 
     /* =====================================================================
-     * Normalization, Smart Step Summarizer & Phase Detection
+     * Normalization, Short-Sentence Outline Distiller & Action Folding
      * ===================================================================== */
 
-    /**
-     * Canonicalize any todo status string so noisy/variant agent payloads
-     * never corrupt counts, styling, or progress math.
-     */
     function normalizeStatus(raw) {
       if (typeof raw !== 'string') return 'pending'
       const s = raw.trim().toLowerCase().replace(/[\s-]+/g, '_')
@@ -332,9 +314,6 @@ window.__ModuleLoader__.load({
       return 'pending'
     }
 
-    /**
-     * Normalize an array of raw todo entries into safe, immutable step records.
-     */
     function normalizeItems(rawList) {
       if (!Array.isArray(rawList) || rawList.length === 0) return EMPTY
       const items = []
@@ -351,7 +330,6 @@ window.__ModuleLoader__.load({
       return items.length > 0 ? items : EMPTY
     }
 
-    /** Phase keyword rules (ordered by specificity). */
     const PHASE_RULES = [
       {
         key: 'verify',
@@ -361,7 +339,7 @@ window.__ModuleLoader__.load({
       {
         key: 'deliver',
         labelKey: 'phaseDeliver',
-        pattern: /(交付|发布|打包|上线|归档|文档|说明|总结|报告|提交|合并|release|deliver|package|deploy|readme|changelog|document|summary|publish)/i,
+        pattern: /(交付|发布|打包|上线|归档|文档|说明|总结|报告|汇总|提交|合并|release|deliver|package|deploy|readme|changelog|document|summary|publish)/i,
       },
       {
         key: 'plan',
@@ -371,12 +349,12 @@ window.__ModuleLoader__.load({
       {
         key: 'analyze',
         labelKey: 'phaseAnalyze',
-        pattern: /(排查|定位|分析|检查|调研|审查|诊断|探查|阅读|梳理|核对|追踪|debug|diagnose|investigate|analyze|inspect|explore|check|read|review|trace|profile)/i,
+        pattern: /(排查|定位|分析|检查|核查|调研|审查|诊断|探查|阅读|梳理|核对|追踪|理解|debug|diagnose|investigate|analyze|inspect|explore|check|read|review|trace|profile|understand)/i,
       },
       {
         key: 'build',
         labelKey: 'phaseBuild',
-        pattern: /(实现|编写|开发|重构|重做|修改|优化|修复|新增|创建|更新|调整|完善|接入|集成|构建|配置|implement|build|refactor|redesign|fix|update|create|add|edit|optimize|write|integrate|setup)/i,
+        pattern: /(实现|编写|开发|重构|重做|修改|优化|修复|新增|创建|更新|调整|完善|接入|集成|构建|配置|处理|implement|build|refactor|redesign|fix|update|create|add|edit|optimize|write|integrate|setup|handle|process)/i,
       },
     ]
 
@@ -384,55 +362,62 @@ window.__ModuleLoader__.load({
       const source = cleanSpaces(text)
       if (!source) return null
       for (let i = 0; i < PHASE_RULES.length; i += 1) {
-        if (PHASE_RULES[i].pattern.test(source)) {
-          return PHASE_RULES[i]
-        }
+        if (PHASE_RULES[i].pattern.test(source)) return PHASE_RULES[i]
       }
       return null
     }
 
-    /**
-     * Strip redundant leading step numbering / markdown checkbox noise that
-     * models occasionally embed inside `todo_write` strings.
-     */
     function stripLeadingNoise(text) {
       let s = cleanSpaces(text)
-      // Remove markdown checkbox prefix: "- [ ] ", "* [x] "
       s = s.replace(/^[-*•]\s*\[[ xX]\]\s*/, '')
-      // Remove leading "Step 1: ", "步骤 1：", "第1步："
-      s = s.replace(/^(?:step\s*\d+|步骤\s*\d+|第\s*\d+\s*步)\s*[:：\-—.)、]?\s*/i, '')
-      // Remove leading numeric index like "1. " or "01) " or "1、" (only when followed by real text)
+      s = s.replace(/^(?:step\s*\d+|步骤\s*\d+|阶段\s*\d+(?:\/\d+)?|第\s*\d+\s*步)\s*[:：\-—.)、·]?\s*/i, '')
       const numStripped = s.replace(/^\d{1,2}[.)、]\s+/, '')
       if (numStripped.length >= 2) s = numStripped
       return s.trim() || cleanSpaces(text)
     }
 
     /**
-     * Parse one step into a crystal-clear headline (`title`), optional
-     * secondary execution detail (`detail`), and lightweight semantic phase.
-     * Short, already-clean steps remain intact without artificial truncation.
+     * Distill one step into a clean, short outline sentence (`title`), optional
+     * secondary execution detail (`detail`), semantic phase, and attention flag.
+     *
+     * Key v3.0 upgrade: when an item starts with a low-level action prefix
+     * followed by a delimiter (e.g. `并行 A：统计槽位注册点` or
+     * `编辑 client.js：重构侧边栏大纲`), the crisp goal sentence is promoted to
+     * `title` while keeping the raw phrasing available in `detail`/inspector.
      */
     function summarizeStep(item, index) {
       const raw = cleanSpaces(item && item.content)
       const status = normalizeStatus(item && item.status)
+      const flagged = status !== 'completed' && FLAGGED_MARKER.test(raw)
       const cleaned = stripLeadingNoise(raw)
       let title = cleaned
       let detail = ''
 
-      // 1) Explicit structural delimiter: "Headline：detail", "Headline: detail", "Headline — detail", "Headline - detail"
-      const delimMatch = cleaned.match(/^(.{3,38}?)\s*(?:：|:\s+|—\s*|\s+-\s+|\s+–\s+)(.{4,})$/)
+      // 1) Explicit delimiter split: "Headline：detail" / "Headline: detail" / "Headline — detail"
+      const delimMatch = cleaned.match(/^(.{2,38}?)\s*(?:：|:\s+|—\s*|\s+-\s+|\s+–\s+)(.{4,})$/)
       if (delimMatch) {
-        title = delimMatch[1].trim()
-        detail = delimMatch[2].trim()
+        const left = delimMatch[1].trim()
+        const right = delimMatch[2].trim()
+        // If left side is a generic low-level action tag (e.g. "并行 A", "编辑 client.js", "运行命令"),
+        // promote the right-hand goal phrase as the crisp headline!
+        const leftIsChatter = /^(?:并行|串行|编辑|读取|运行|执行|注入|采集|探测|检查文件|修改文件)\b/i.test(left)
+          || (/^(?:并行|串行|编辑|读取|运行|执行|注入)\s*[A-Za-z0-9._/-]*$/i.test(left) && left.length <= 18)
+        if (leftIsChatter && right.length >= 4 && right.length <= 36) {
+          title = right
+          detail = left
+        } else {
+          title = left
+          detail = right
+        }
       } else {
         // 2) Trailing parenthetical detail: "Headline（detail）" or "Headline (detail)"
         const parenMatch = cleaned.match(/^(.{4,36}?)\s*[（(]([^）)]{4,})[）)]\s*$/)
         if (parenMatch) {
           title = parenMatch[1].trim()
           detail = parenMatch[2].trim()
-        } else if (cleaned.length > 28) {
-          // 3) Long multi-clause sentence: split at first natural clause boundary
-          const clauseMatch = cleaned.match(/^(.{6,28}?)(?:；|;\s*|，并|，同时|，然后|，且|，以便|，用于|,\s+(?:and|then|to|with)\s+)(.{4,})$/i)
+        } else if (cleaned.length > 26) {
+          // 3) Long multi-clause sentence: break cleanly into short headline + detail
+          const clauseMatch = cleaned.match(/^(.{6,26}?)(?:；|;\s*|，并|，同时|，然后|，且|，以便|，用于|,\s+(?:and|then|to|with)\s+)(.{4,})$/i)
           if (clauseMatch) {
             title = clauseMatch[1].trim()
             detail = clauseMatch[2].trim()
@@ -441,7 +426,6 @@ window.__ModuleLoader__.load({
       }
 
       const phase = detectPhase(cleaned)
-      const flagged = status !== 'completed' && FLAGGED_MARKER.test(raw)
       return {
         index: typeof index === 'number' ? index : 0,
         raw,
@@ -455,28 +439,106 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function readCollapsedPref() {
-      try {
-        if (typeof localStorage === 'undefined') return DEFAULT_COLLAPSED
-        const v = localStorage.getItem(COLLAPSED_KEY)
-        if (v === '1') return true
-        if (v === '0') return false
-        return DEFAULT_COLLAPSED
-      } catch {
-        return DEFAULT_COLLAPSED
+    /**
+     * Detect whether a long todo list (>= 6 items) looks like granular low-level
+     * execution actions rather than a concise high-level outline. When true, the
+     * Right Sidebar automatically offers a grouped 2–4 phase Outline View by
+     * default while keeping full Details one click away.
+     */
+    function isActionHeavyPlan(steps) {
+      if (!Array.isArray(steps) || steps.length < 6) return false
+      let actionScore = 0
+      for (let i = 0; i < steps.length; i += 1) {
+        const st = steps[i]
+        const raw = st ? (st.raw || st.title || '') : ''
+        if (FLAGGED_MARKER.test(raw)) actionScore += 1.5
+        else if (LOW_LEVEL_ACTION_PREFIX.test(raw)) actionScore += 1.2
+        else if ((st.title || '').length <= 5) actionScore += 0.8
       }
-    }
-
-    function writeCollapsedPref(collapsed) {
-      try {
-        if (typeof localStorage === 'undefined') return
-        localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0')
-      } catch { /* ignore */ }
+      return steps.length >= 8 || actionScore >= Math.max(3, Math.ceil(steps.length * 0.45))
     }
 
     /**
-     * Summarize a whole round into a concise human-readable theme & metrics.
+     * Group granular steps into at most 4 coherent milestone outline phases,
+     * preserving chronological order and real completion/active states.
      */
+    function groupIntoOutlinePhases(steps, t) {
+      if (!Array.isArray(steps) || steps.length === 0) return EMPTY
+      const groups = []
+      for (let i = 0; i < steps.length; i += 1) {
+        const st = steps[i]
+        const key = st.phaseKey || 'general'
+        const prev = groups.length > 0 ? groups[groups.length - 1] : null
+        if (prev && (prev.key === key || key === 'general')) {
+          prev.steps.push(st)
+          continue
+        }
+        groups.push({ key, labelKey: st.phaseLabelKey || 'phaseGeneral', steps: [st] })
+      }
+      if (groups.length > 1 && groups[0].key === 'general') {
+        groups[1].steps.unshift(...groups[0].steps)
+        groups.shift()
+      }
+      while (groups.length > MAX_OUTLINE_PHASES) {
+        // Merge the two smallest adjacent groups to keep phase balance crisp.
+        let mergeAt = 0
+        let bestSize = Infinity
+        for (let i = 0; i < groups.length - 1; i += 1) {
+          const combined = groups[i].steps.length + groups[i + 1].steps.length
+          if (combined < bestSize) {
+            bestSize = combined
+            mergeAt = i
+          }
+        }
+        const a = groups[mergeAt]
+        const b = groups[mergeAt + 1]
+        groups.splice(mergeAt, 2, {
+          key: b.key !== 'general' ? b.key : a.key,
+          labelKey: b.key !== 'general' ? b.labelKey : a.labelKey,
+          steps: [...a.steps, ...b.steps],
+        })
+      }
+
+      return groups.map((g, idx) => {
+        let done = 0
+        let active = 0
+        let flagged = 0
+        let activeTitle = ''
+        for (let j = 0; j < g.steps.length; j += 1) {
+          const s = g.steps[j]
+          if (s.status === 'completed') done += 1
+          else if (s.status === 'in_progress') {
+            active += 1
+            if (!activeTitle) activeTitle = s.title
+          }
+          if (s.flagged) flagged += 1
+        }
+        const total = g.steps.length
+        const status = done === total ? 'completed' : (active > 0 || done > 0 ? 'in_progress' : 'pending')
+        const phaseName = t(g.labelKey || 'phaseGeneral')
+        const leadTitle = activeTitle || g.steps[0].title
+        const tailTitle = g.steps[total - 1].title
+        const summary = total === 1
+          ? clip(leadTitle, 28)
+          : (activeTitle
+            ? clip(activeTitle, 28)
+            : `${clip(leadTitle, 16)} → ${clip(tailTitle, 14)}`)
+        return {
+          index: idx,
+          key: g.key,
+          phaseName,
+          summary,
+          status,
+          done,
+          total,
+          active,
+          flagged,
+          percent: total > 0 ? Math.round((done / total) * 100) : 0,
+          steps: g.steps,
+        }
+      })
+    }
+
     function summarizeRound(items, t) {
       const list = Array.isArray(items) ? items : EMPTY
       const total = list.length
@@ -510,6 +572,25 @@ window.__ModuleLoader__.load({
         steps: parsed,
         summaryLine: formatCopy(t, 'roundSummaryPrefix', '{done}/{total}', { done, total }),
       }
+    }
+
+    function readCollapsedPref() {
+      try {
+        if (typeof localStorage === 'undefined') return DEFAULT_COLLAPSED
+        const v = localStorage.getItem(COLLAPSED_KEY)
+        if (v === '1') return true
+        if (v === '0') return false
+        return DEFAULT_COLLAPSED
+      } catch {
+        return DEFAULT_COLLAPSED
+      }
+    }
+
+    function writeCollapsedPref(collapsed) {
+      try {
+        if (typeof localStorage === 'undefined') return
+        localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0')
+      } catch { /* ignore */ }
     }
 
     /* =====================================================================
@@ -583,9 +664,7 @@ window.__ModuleLoader__.load({
           HISTORY_PREFIX + String(sessionId),
           JSON.stringify(kept.slice(0, HISTORY_LIMIT)),
         )
-      } catch {
-        // History is a convenience; never break the live panel.
-      }
+      } catch { /* ignore */ }
     }
 
     function writeStoredPlan(sessionId, items) {
@@ -601,45 +680,19 @@ window.__ModuleLoader__.load({
           STORAGE_PREFIX + String(sessionId),
           JSON.stringify(normalized.map(item => ({ content: item.content, status: item.status }))),
         )
-      } catch {
-        // Ignore storage quota or disabled storage.
-      }
+      } catch { /* ignore */ }
     }
 
-    /**
-     * Extract a short safe cue from a user-role chat node (never assistant
-     * reasoning and never tool names) so a simple single-step task can display
-     * a meaningful headline instead of generic boilerplate.
-     */
-    function extractSafeUserCue(node) {
-      if (!node || typeof node !== 'object') return ''
+    function isUserChatNode(node) {
+      if (!node || typeof node !== 'object') return false
       const kind = String(node.kind || '').toLowerCase()
-      const role = String(
-        node.role || (node.data && (node.data.role || node.data.author)) || '',
-      ).toLowerCase()
-      const isUserNode = kind === 'user' || kind === 'user-message' || kind === 'human' || role === 'user'
-      if (!isUserNode) return ''
-      const candidates = [
-        node.text,
-        node.content,
-        node.data && node.data.text,
-        node.data && node.data.content,
-        node.data && node.data.message && node.data.message.content,
-      ]
-      for (let i = 0; i < candidates.length; i += 1) {
-        const val = candidates[i]
-        if (typeof val === 'string') {
-          const firstLine = cleanSpaces(val.split(/\r?\n/)[0] || val)
-          if (firstLine) return clip(firstLine, 44)
-        }
-      }
-      return ''
+      const role = String(node.role || (node.data && (node.data.role || node.data.author)) || '').toLowerCase()
+      return kind === 'user' || kind === 'steering' || kind === 'user-message' || kind === 'human' || role === 'user'
     }
 
     /**
-     * Select durable plan telemetry from the loaded Chat snapshot.
-     * Returns a compact string key so `useChat` selector stability is preserved
-     * and React never re-renders unnecessarily on unrelated chat chunks.
+     * Select durable `todo_write` history and turn-boundary signal from the
+     * loaded Chat snapshot. Never reads assistant reasoning or tool names.
      */
     function selectChatSignal(snapshot) {
       try {
@@ -648,7 +701,6 @@ window.__ModuleLoader__.load({
         if (!store || typeof store.values !== 'function') return ''
         const writes = []
         let latestUserSeq = -Infinity
-        let latestUserCue = ''
         let idx = 0
         for (const node of store.values()) {
           idx += 1
@@ -662,12 +714,8 @@ window.__ModuleLoader__.load({
             writes.push({ seq, raw })
             continue
           }
-          const cue = extractSafeUserCue(node)
-          if (cue || node.kind === 'user' || node.kind === 'user-message') {
-            if (seq >= latestUserSeq) {
-              latestUserSeq = seq
-              if (cue) latestUserCue = cue
-            }
+          if (isUserChatNode(node) && seq >= latestUserSeq) {
+            latestUserSeq = seq
           }
         }
         writes.sort((a, b) => a.seq - b.seq)
@@ -675,12 +723,10 @@ window.__ModuleLoader__.load({
         const latestPlanRaw = newest ? newest.raw : ''
         const latestPlanSeq = newest ? newest.seq : -Infinity
         const hasNewerUserTurn = latestUserSeq > latestPlanSeq && latestUserSeq !== -Infinity
-        // Keep only the last 12 write payloads to bound work on huge chats.
         const recentRaws = writes.slice(-12).map(w => w.raw)
         return JSON.stringify({
           latestPlanRaw,
           hasNewerUserTurn,
-          latestUserCue,
           recentRaws,
         })
       } catch {
@@ -701,16 +747,14 @@ window.__ModuleLoader__.load({
 
     function parseChatSignal(signalStr, cacheRef) {
       if (typeof signalStr !== 'string' || signalStr === '') {
-        return { latestPlan: EMPTY, historyRounds: EMPTY, hasNewerUserTurn: false, latestUserCue: '' }
+        return { latestPlan: EMPTY, historyRounds: EMPTY, hasNewerUserTurn: false }
       }
       if (cacheRef.current.raw === signalStr) return cacheRef.current.value
-      let value = { latestPlan: EMPTY, historyRounds: EMPTY, hasNewerUserTurn: false, latestUserCue: '' }
+      let value = { latestPlan: EMPTY, historyRounds: EMPTY, hasNewerUserTurn: false }
       try {
         const parsed = JSON.parse(signalStr)
         const latestPlan = parseTodoRaw(parsed.latestPlanRaw)
         const latestSig = planSignature(latestPlan)
-        // Reconstruct distinct historical rounds from newest to oldest,
-        // keeping the latest status snapshot per distinct plan signature.
         const recentRaws = Array.isArray(parsed.recentRaws) ? parsed.recentRaws : EMPTY
         const bySig = new Map()
         for (let i = 0; i < recentRaws.length; i += 1) {
@@ -718,7 +762,6 @@ window.__ModuleLoader__.load({
           if (items.length === 0) continue
           const sig = planSignature(items)
           if (!sig) continue
-          // Overwrite with later occurrence so we keep the final status of that round.
           bySig.delete(sig)
           bySig.set(sig, items)
         }
@@ -734,7 +777,6 @@ window.__ModuleLoader__.load({
           latestPlan,
           historyRounds: historyRounds.length > 0 ? historyRounds : EMPTY,
           hasNewerUserTurn: Boolean(parsed.hasNewerUserTurn),
-          latestUserCue: typeof parsed.latestUserCue === 'string' ? parsed.latestUserCue : '',
         }
       } catch {
         // Keep safe empty fallback.
@@ -765,14 +807,29 @@ window.__ModuleLoader__.load({
     }
 
     /* =====================================================================
-     * Unified Work Progress State & Stability Hook
+     * Unified Work Progress State & Stability Hook (v3.0)
      * ===================================================================== */
 
     /**
-     * Core data, smart single-step switching, and anti-flicker stability engine
-     * shared by both the composer dock and the right sidebar workbench.
+     * Build a clean, honest 3-step micro-outline for simple zero-todo turns.
+     * Never echoes the user's raw prompt and never dumps tool-call counts.
      */
-    function useWorkProgress(props) {
+    function buildSimpleMicroOutline(running, t) {
+      if (running) {
+        return [
+          { content: t('microStep1'), status: 'completed', synthetic: true },
+          { content: t('microStep2'), status: 'in_progress', synthetic: true },
+          { content: t('microStep3'), status: 'pending', synthetic: true },
+        ]
+      }
+      return [
+        { content: t('microStep1'), status: 'completed', synthetic: true },
+        { content: t('microStep2'), status: 'completed', synthetic: true },
+        { content: t('microStep3'), status: 'completed', synthetic: true },
+      ]
+    }
+
+    function useWorkProgress(props, t) {
       const todos = props.useProjection('todos')
       const running = props.useSession(snapshot => (snapshot ? snapshot.running === true : false))
       const blank = props.useSession(snapshot => (snapshot ? snapshot.blank === true : true))
@@ -782,19 +839,27 @@ window.__ModuleLoader__.load({
       const chatCacheRef = useRef({ raw: '', value: null })
       const savedPlanRef = useRef('')
       const lastSessionRef = useRef(sessionKey)
-      // Anti-flicker live buffer: remembers the last live multi/single plan seen
-      // during the current running turn so transient empty projections never flash.
-      const liveBufferRef = useRef({ items: EMPTY, wasRunning: false, interrupted: false, syntheticActive: false, syntheticDone: false, syntheticLabel: '' })
-      // Client-side elapsed timer state for the current round.
+      const liveBufferRef = useRef({
+        items: EMPTY,
+        wasRunning: false,
+        interrupted: false,
+        syntheticActive: false,
+        syntheticDone: false,
+      })
       const timerRef = useRef({ sig: '', startedAt: 0, finishedAt: 0, stepTimes: {} })
       const [storedPlan, setStoredPlan] = useState(() => readStoredPlan(sessionKey))
       const [nowTick, setNowTick] = useState(0)
 
-      // Reset session-scoped caches immediately on session switch.
       if (lastSessionRef.current !== sessionKey) {
         lastSessionRef.current = sessionKey
         savedPlanRef.current = ''
-        liveBufferRef.current = { items: EMPTY, wasRunning: false, interrupted: false, syntheticActive: false, syntheticDone: false, syntheticLabel: '' }
+        liveBufferRef.current = {
+          items: EMPTY,
+          wasRunning: false,
+          interrupted: false,
+          syntheticActive: false,
+          syntheticDone: false,
+        }
         timerRef.current = { sig: '', startedAt: 0, finishedAt: 0, stepTimes: {} }
       }
 
@@ -806,7 +871,6 @@ window.__ModuleLoader__.load({
       const hasLiveProjection = liveItems.length > 0
       const chatInfo = parseChatSignal(chatSignalStr, chatCacheRef)
 
-      // Update anti-flicker & synthetic single-step transition tracker.
       const buf = liveBufferRef.current
       if (hasLiveProjection) {
         buf.items = liveItems
@@ -814,16 +878,13 @@ window.__ModuleLoader__.load({
         buf.syntheticDone = false
         if (running) buf.interrupted = false
       } else if (running && !buf.wasRunning) {
-        // Fresh turn just started without a live projection yet.
         buf.items = EMPTY
         buf.interrupted = false
         buf.syntheticDone = false
         if (chatInfo.hasNewerUserTurn || (chatInfo.latestPlan.length === 0 && storedPlan.length === 0)) {
           buf.syntheticActive = true
-          buf.syntheticLabel = chatInfo.latestUserCue
         }
       } else if (!running && buf.wasRunning) {
-        // Turn just ended: check if multi-step tasks were left stranded/interrupted.
         if (buf.syntheticActive && buf.items.length === 0) {
           buf.syntheticActive = false
           buf.syntheticDone = true
@@ -832,26 +893,16 @@ window.__ModuleLoader__.load({
         }
         buf.items = EMPTY
       }
-      if (running && chatInfo.latestUserCue && buf.syntheticActive) {
-        buf.syntheticLabel = chatInfo.latestUserCue
-      }
       buf.wasRunning = running
 
-      // Determine effective current items with anti-flicker guard during active run.
       const effectiveLive = hasLiveProjection
         ? liveItems
         : (running && buf.items.length > 0 ? buf.items : EMPTY)
       const hasPlan = effectiveLive.length > 0
 
-      // Decide whether to activate Smart Single-Step Mode for a simple task
-      // without `todo_write`:
-      // - Case A: Turn is running, no live plan, and either no prior plan exists
-      //   OR a newer user turn started after the previous round's plan.
-      // - Case B: A synthetic simple task just finished in this session and no
-      //   new plan has replaced it yet.
       const hasPriorPlan = SHOW_PREVIOUS && (chatInfo.latestPlan.length > 0 || storedPlan.length > 0)
-      const isImplicitSingleRunning = !hasPlan && running && (!hasPriorPlan || chatInfo.hasNewerUserTurn || buf.syntheticActive)
-      const isImplicitSingleDone = !hasPlan && !running && buf.syntheticDone && !hasPriorPlan
+      const isSimpleMicroRunning = !hasPlan && running && (!hasPriorPlan || chatInfo.hasNewerUserTurn || buf.syntheticActive)
+      const isSimpleMicroDone = !hasPlan && !running && buf.syntheticDone && !hasPriorPlan
 
       let shown = EMPTY
       let stale = false
@@ -859,14 +910,12 @@ window.__ModuleLoader__.load({
 
       if (hasPlan) {
         shown = effectiveLive
-      } else if (isImplicitSingleRunning) {
+      } else if (isSimpleMicroRunning) {
         synthetic = true
-        const labelText = buf.syntheticLabel || chatInfo.latestUserCue || ''
-        shown = [{ content: labelText, status: 'in_progress', synthetic: true }]
-      } else if (isImplicitSingleDone) {
+        shown = buildSimpleMicroOutline(true, t)
+      } else if (isSimpleMicroDone) {
         synthetic = true
-        const labelText = buf.syntheticLabel || ''
-        shown = [{ content: labelText, status: 'completed', synthetic: true }]
+        shown = buildSimpleMicroOutline(false, t)
       } else if (SHOW_PREVIOUS) {
         shown = chatInfo.latestPlan.length > 0 ? chatInfo.latestPlan : storedPlan
         stale = shown.length > 0
@@ -876,7 +925,6 @@ window.__ModuleLoader__.load({
       const isSingleMode = total === 1
       const mode = total === 0 ? 'empty' : (isSingleMode ? 'single' : 'multi')
 
-      // Persist live plans (and archive previous plans cleanly).
       const planKey = hasLiveProjection
         ? liveItems.map(item => `${item.content}\u0000${item.status}`).join('\u0001')
         : ''
@@ -887,7 +935,6 @@ window.__ModuleLoader__.load({
         setStoredPlan(liveItems)
       }, [planKey, hasLiveProjection, sessionKey])
 
-      // Compute rich metrics & step summaries.
       const steps = []
       const activeSteps = []
       let done = 0
@@ -897,7 +944,6 @@ window.__ModuleLoader__.load({
       let activeIndex = -1
       let lastCompletedIndex = -1
       let nextPendingIndex = -1
-      const phaseCounts = {}
 
       for (let i = 0; i < total; i += 1) {
         const rawItem = shown[i] || {}
@@ -916,13 +962,12 @@ window.__ModuleLoader__.load({
           pendingCount += 1
           if (nextPendingIndex < 0) nextPendingIndex = i
         }
-        if (step.phaseKey) {
-          phaseCounts[step.phaseKey] = (phaseCounts[step.phaseKey] || 0) + 1
-        }
       }
 
-      // Track lightweight timing (browser-safe; never leaks timers in Node tests).
-      const sig = synthetic ? '__synthetic__' : planSignature(shown)
+      const actionHeavy = !synthetic && isActionHeavyPlan(steps)
+      const outlinePhases = actionHeavy ? groupIntoOutlinePhases(steps, t) : EMPTY
+
+      const sig = synthetic ? '__micro__' : planSignature(shown)
       const nowMs = Date.now()
       const tm = timerRef.current
       if (sig && sig !== tm.sig) {
@@ -953,7 +998,6 @@ window.__ModuleLoader__.load({
           : 0
       }
 
-      // Tick 1s elapsed display only inside a real browser DOM while running.
       useEffect(() => {
         if (!running || stale || total === 0) return
         if (typeof window === 'undefined' || typeof document === 'undefined') return
@@ -965,10 +1009,9 @@ window.__ModuleLoader__.load({
         ? ((tm.finishedAt > 0 ? tm.finishedAt : nowMs) - tm.startedAt)
         : 0
 
-      // Honest step-pace ETA (only after >= 1 step finishes, avoiding word-count guess error).
       let etaMs = 0
       let etaOverrun = false
-      if (running && !stale && total > 1 && done > 0 && done < total && elapsedMs >= 3000) {
+      if (running && !stale && !synthetic && total > 1 && done > 0 && done < total && elapsedMs >= 3000) {
         const avgPerStep = elapsedMs / done
         const activeStepObj = activeIndex >= 0 ? steps[activeIndex] : null
         if (activeStepObj && activeStepObj.elapsedMs > avgPerStep * 2.2) {
@@ -978,9 +1021,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const interrupted = !running && !stale && activeCount > 0 && (buf.interrupted || hasPlan)
-
-      // Merge stored history + conversation-recovered history so restarts keep history.
+      const interrupted = !running && !stale && !synthetic && activeCount > 0 && (buf.interrupted || hasPlan)
       const storedHist = readStoredHistory(sessionKey)
       const activeSig = synthetic ? '' : planSignature(shown)
       const history = mergeHistoryRounds(storedHist, chatInfo.historyRounds, activeSig)
@@ -989,9 +1030,7 @@ window.__ModuleLoader__.load({
       const activeStep = activeIndex >= 0 ? steps[activeIndex] : null
       const prevDoneStep = lastCompletedIndex >= 0 ? steps[lastCompletedIndex] : null
       const nextPendingStep = nextPendingIndex >= 0 ? steps[nextPendingIndex] : null
-      const percent = total > 0
-        ? Math.round((done / total) * 100)
-        : 0
+      const percent = total > 0 ? Math.round((done / total) * 100) : 0
 
       return {
         running,
@@ -999,6 +1038,8 @@ window.__ModuleLoader__.load({
         shown,
         steps,
         activeSteps,
+        actionHeavy,
+        outlinePhases,
         total,
         done,
         activeCount,
@@ -1018,45 +1059,30 @@ window.__ModuleLoader__.load({
         elapsedMs,
         etaMs,
         etaOverrun,
-        phaseCounts,
         history,
         nowTick,
       }
     }
 
-    /**
-     * Build a crisp, human-readable executive summary for the current state.
-     */
     function buildExecutiveSummary(view, t) {
       const tx = (k, fb, vars) => formatCopy(t, k, fb, vars)
       const { total, done, activeCount, pendingCount, activeStep, nextPendingStep, stale, running, isSingleMode, synthetic } = view
       const complete = total > 0 && done === total
 
       if (total === 0) {
-        return {
-          headline: t('noPlan'),
-          subline: t('emptyHint'),
-        }
+        return { headline: t('noPlan'), subline: t('emptyHint') }
       }
 
       if (isSingleMode) {
         const step = view.steps[0]
         const displayTask = step && step.title
-          ? clip(step.title, 36)
+          ? clip(step.title, 34)
           : (complete ? t('singleDoneTitle') : t('singleDefaultTitle'))
-        if (complete) {
-          return {
-            headline: synthetic && !step.title
-              ? t('singleDoneTitle')
-              : tx('execSingleDone', '单步任务已完成：{task}', { task: displayTask }),
-            subline: t('singleDoneHint'),
-          }
-        }
         return {
-          headline: synthetic && !step.title
-            ? t('thinkingNow')
-            : tx('execSingleRunning', '正在执行单步任务：{task}', { task: displayTask }),
-          subline: t('singleRunningHint'),
+          headline: complete
+            ? tx('execSingleDone', '已完成：{task}', { task: displayTask })
+            : tx('execSingleRunning', '正在推进：{task}', { task: displayTask }),
+          subline: complete ? t('singleDoneHint') : t('singleRunningHint'),
         }
       }
 
@@ -1068,14 +1094,16 @@ window.__ModuleLoader__.load({
 
       if (stale) {
         return {
-          headline: tx('execStale', '上一轮结果回顾（已完成 {done}/{total} 步）', { done, total }),
+          headline: tx('execStale', '上一轮大纲回顾（已完成 {done}/{total} 步）', { done, total }),
           subline: countsLine,
         }
       }
 
       if (complete) {
         return {
-          headline: tx('execMultiDone', '本轮 {total} 项工作步骤已全部完成', { total }),
+          headline: synthetic
+            ? t('singleDoneTitle')
+            : tx('execMultiDone', '本轮 {total} 项任务大纲已全部完成', { total }),
           subline: countsLine,
         }
       }
@@ -1085,7 +1113,7 @@ window.__ModuleLoader__.load({
           headline: tx('execMultiRunning', '正推进第 {n}/{total} 步：{task}', {
             n: activeStep.index + 1,
             total,
-            task: clip(activeStep.title, 26),
+            task: clip(activeStep.title, 24),
           }),
           subline: countsLine,
         }
@@ -1112,9 +1140,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /**
-     * Render a clean numbered Markdown checklist (compatible with existing copy action).
-     */
     function planMarkdown(shown, t) {
       return shown
         .map((item, index) => {
@@ -1127,23 +1152,16 @@ window.__ModuleLoader__.load({
         .join('\n')
     }
 
-    /**
-     * Render a structured Markdown progress report for the right sidebar panel.
-     */
     function planReportMarkdown(view, t) {
       const exec = buildExecutiveSummary(view, t)
-      const lines = [
+      return [
         `### ${t('title')} (${view.done}/${view.total} · ${view.percent}%)`,
         `> ${exec.headline}`,
         '',
         planMarkdown(view.shown, t),
-      ]
-      return lines.join('\n')
+      ].join('\n')
     }
 
-    /**
-     * Render a structured JSON snapshot for power-user export / debugging.
-     */
     function planJsonSnapshot(view, sessionId, t) {
       const exec = buildExecutiveSummary(view, t)
       return JSON.stringify({
@@ -1153,6 +1171,7 @@ window.__ModuleLoader__.load({
         mode: view.mode,
         stale: view.stale,
         interrupted: view.interrupted,
+        actionHeavy: view.actionHeavy,
         summary: exec.headline,
         metrics: {
           total: view.total,
@@ -1187,7 +1206,7 @@ window.__ModuleLoader__.load({
     }
 
     /* =====================================================================
-     * Inline SVG Glyphs (minimal monochrome, inherits currentColor)
+     * Inline SVG Glyphs
      * ===================================================================== */
 
     function CopyGlyph() {
@@ -1294,7 +1313,7 @@ window.__ModuleLoader__.load({
     }
 
     /* =====================================================================
-     * Resilient Error Boundary (auto-resets on session switch + manual retry)
+     * Resilient Error Boundary
      * ===================================================================== */
 
     class BoardBoundary extends React.Component {
@@ -1717,7 +1736,7 @@ window.__ModuleLoader__.load({
   scrollbar-gutter: stable;
 }
 .pb-wp *, .pb-wp *::before, .pb-wp *::after { box-sizing: border-box; }
-.pb-wp p, .pb-wp h2, .pb-wp h3, .pb-wp ol { margin: 0; padding: 0; }
+.pb-wp p, .pb-wp h2, .pb-wp ol { margin: 0; padding: 0; }
 
 /* ---------- Workbench Header ---------- */
 .pb-wp-head {
@@ -1832,7 +1851,7 @@ window.__ModuleLoader__.load({
   font-size: 11px;
 }
 
-/* ---------- Stale Notice ---------- */
+/* ---------- Notices ---------- */
 .pb-wp-note {
   display: flex;
   align-items: flex-start;
@@ -1851,7 +1870,7 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-state-warn-primary);
 }
 
-/* ---------- Executive Summary & KPI Overview Card ---------- */
+/* ---------- Executive Summary & KPI Card ---------- */
 .pb-wp-sum {
   display: flex;
   flex-direction: column;
@@ -1885,13 +1904,8 @@ window.__ModuleLoader__.load({
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-secondary);
 }
-.pb-wp-eta {
-  color: var(--dsw-alias-label-secondary);
-}
-.pb-wp-eta-over {
-  color: var(--dsw-alias-state-warn-primary);
-  font-weight: 600;
-}
+.pb-wp-eta { color: var(--dsw-alias-label-secondary); }
+.pb-wp-eta-over { color: var(--dsw-alias-state-warn-primary); font-weight: 600; }
 .pb-wp-exec-headline {
   font-size: 14px;
   line-height: 20px;
@@ -1951,19 +1965,11 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums;
 }
-.pb-wp-kpi-val {
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-}
+.pb-wp-kpi-val { font-weight: 600; color: var(--dsw-alias-label-primary); }
 .pb-wp-kpi[data-kind="done"] .pb-wp-kpi-val { color: var(--dsw-alias-state-success-primary); }
 .pb-wp-kpi[data-kind="active"] .pb-wp-kpi-val { color: var(--dsw-alias-state-business-primary); }
 
-/* Segmented interactive progress bar */
-.pb-wp-track {
-  display: flex;
-  gap: 4px;
-  height: 8px;
-}
+.pb-wp-track { display: flex; gap: 4px; height: 8px; }
 .pb-wp-seg {
   flex: 1 1 0;
   min-width: 4px;
@@ -1993,7 +1999,7 @@ window.__ModuleLoader__.load({
   transition: width 320ms cubic-bezier(0.2, 0, 0, 1);
 }
 
-/* ---------- Single-Step Adaptive Focus Card ---------- */
+/* ---------- Single-Step Focus Card ---------- */
 .pb-wp-single {
   display: flex;
   flex-direction: column;
@@ -2024,34 +2030,11 @@ window.__ModuleLoader__.load({
   font-weight: 600;
   color: var(--dsw-alias-state-business-primary);
 }
-.pb-wp[data-state="done"] .pb-wp-single-kicker {
-  color: var(--dsw-alias-state-success-primary);
-}
-.pb-wp-single-main {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-.pb-wp-single-body {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.pb-wp-single-title {
-  font-size: 15px;
-  line-height: 22px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-  overflow-wrap: anywhere;
-}
-.pb-wp-single-detail {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
-  overflow-wrap: anywhere;
-}
+.pb-wp[data-state="done"] .pb-wp-single-kicker { color: var(--dsw-alias-state-success-primary); }
+.pb-wp-single-main { display: flex; align-items: flex-start; gap: 12px; }
+.pb-wp-single-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.pb-wp-single-title { font-size: 15px; line-height: 22px; font-weight: 600; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.pb-wp-single-detail { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .pb-wp-single-bar {
   position: relative;
   height: 6px;
@@ -2059,21 +2042,10 @@ window.__ModuleLoader__.load({
   overflow: hidden;
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
 }
-.pb-wp-single-fill {
-  height: 100%;
-  border-radius: inherit;
-  background: var(--dsw-alias-state-success-primary);
-  transition: width 320ms ease;
-}
-.pb-wp-single-hint {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--dsw-alias-label-secondary);
-  padding-top: 8px;
-  border-top: 1px solid var(--dsw-alias-border-l1);
-}
+.pb-wp-single-fill { height: 100%; border-radius: inherit; background: var(--dsw-alias-state-success-primary); transition: width 320ms ease; }
+.pb-wp-single-hint { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary); padding-top: 8px; border-top: 1px solid var(--dsw-alias-border-l1); }
 
-/* ---------- Active Focus & Context Relay Card (Multi-Step) ---------- */
+/* ---------- Active Focus & Context Relay Card ---------- */
 .pb-wp-focus {
   display: flex;
   flex-direction: column;
@@ -2084,46 +2056,17 @@ window.__ModuleLoader__.load({
   border: 1px solid var(--dsw-alias-border-l1);
   border-left: 3px solid var(--dsw-alias-border-l2);
 }
-.pb-wp[data-state="running"] .pb-wp-focus {
-  border-left-color: var(--dsw-alias-state-business-primary);
-}
-.pb-wp[data-state="done"] .pb-wp-focus {
-  border-left-color: var(--dsw-alias-state-success-primary);
-}
-.pb-wp-focus-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.pb-wp-focus-k {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-secondary);
-}
+.pb-wp[data-state="running"] .pb-wp-focus { border-left-color: var(--dsw-alias-state-business-primary); }
+.pb-wp[data-state="done"] .pb-wp-focus { border-left-color: var(--dsw-alias-state-success-primary); }
+.pb-wp-focus-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pb-wp-focus-k { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
 .pb-wp[data-state="running"] .pb-wp-focus-k { color: var(--dsw-alias-state-business-primary); }
 .pb-wp[data-state="done"] .pb-wp-focus-k { color: var(--dsw-alias-state-success-primary); }
-.pb-wp-focus-title {
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-  overflow-wrap: anywhere;
-}
-.pb-wp-focus-title[data-muted="true"] {
-  font-weight: 400;
-  color: var(--dsw-alias-label-secondary);
-}
-.pb-wp-focus-detail {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
-  overflow-wrap: anywhere;
-}
+.pb-wp-focus-title { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.pb-wp-focus-title[data-muted="true"] { font-weight: 400; color: var(--dsw-alias-label-secondary); }
+.pb-wp-focus-detail { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.pb-wp-parallel-list { display: flex; flex-direction: column; gap: 3px; margin-top: 2px; }
+.pb-wp-parallel-item { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .pb-wp-relay {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2140,27 +2083,11 @@ window.__ModuleLoader__.load({
   border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-layer-2);
 }
-.pb-wp-relay-k {
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--dsw-alias-label-secondary);
-}
-.pb-wp-relay-v {
-  font-size: 12px;
-  line-height: 17px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.pb-wp-relay-k { font-size: 11px; line-height: 15px; color: var(--dsw-alias-label-secondary); }
+.pb-wp-relay-v { font-size: 12px; line-height: 17px; font-weight: 500; color: var(--dsw-alias-label-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ---------- Step Workspace & Filter Bar ---------- */
-.pb-wp-workspace {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+/* ---------- Step Workspace, View Toggle & Filter Bar ---------- */
+.pb-wp-workspace { display: flex; flex-direction: column; gap: 8px; }
 .pb-wp-listhead {
   display: flex;
   align-items: center;
@@ -2183,12 +2110,34 @@ window.__ModuleLoader__.load({
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.pb-wp-filters {
-  display: flex;
+.pb-wp-segswitch {
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
+  padding: 2px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l1);
+  gap: 2px;
 }
+.pb-wp-segopt {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 20px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.pb-wp-segopt[data-active="true"] {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+.pb-wp-filters { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .pb-wp-filter {
   display: inline-flex;
   align-items: center;
@@ -2206,23 +2155,14 @@ window.__ModuleLoader__.load({
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
-.pb-wp-filter:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-.pb-wp-filter:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
-  outline-offset: 2px;
-}
+.pb-wp-filter:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.pb-wp-filter:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 .pb-wp-filter[data-active="true"] {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent);
   color: var(--dsw-alias-state-business-primary);
 }
-.pb-wp-filter-n {
-  opacity: 0.78;
-  font-variant-numeric: tabular-nums;
-}
+.pb-wp-filter-n { opacity: 0.78; font-variant-numeric: tabular-nums; }
 .pb-wp-filter-empty {
   padding: 16px 12px;
   border: 1px dashed var(--dsw-alias-border-l2);
@@ -2232,13 +2172,69 @@ window.__ModuleLoader__.load({
   text-align: center;
 }
 
-/* ---------- Timeline Step List ---------- */
-.pb-wp-list {
-  list-style: none;
+/* ---------- Grouped Outline Phases (for Action-Heavy Plans) ---------- */
+.pb-wp-phases { display: flex; flex-direction: column; gap: 8px; }
+.pb-wp-phasecard {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1);
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease;
 }
+.pb-wp-phasecard:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.pb-wp-phasecard[data-status="in_progress"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 34%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, var(--dsw-alias-bg-layer-1));
+}
+.pb-wp-phasehead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pb-wp-phasetitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.pb-wp-phasemeta {
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.pb-wp-phasesum {
+  padding-left: 32px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.pb-wp-phasesubs {
+  list-style: none;
+  margin: 4px 0 0 32px;
+  padding: 6px 0 0 10px;
+  border-left: 2px solid var(--dsw-alias-border-l1);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pb-wp-phasesub {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+}
+.pb-wp-phasesub[data-status="in_progress"] { color: var(--dsw-alias-label-primary); font-weight: 500; }
+
+/* ---------- Timeline Step List ---------- */
+.pb-wp-list { list-style: none; display: flex; flex-direction: column; gap: 2px; }
 .pb-wp .pb-wp-list > .pb-wp-step {
   position: relative;
   display: grid;
@@ -2257,10 +2253,7 @@ window.__ModuleLoader__.load({
   scroll-margin-block: 16px;
   transition: background-color 180ms ease, border-color 180ms ease;
 }
-.pb-wp .pb-wp-list > .pb-wp-step:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-/* Vertical timeline connector */
+.pb-wp .pb-wp-list > .pb-wp-step:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .pb-wp .pb-wp-list > .pb-wp-step::after {
   content: "";
   position: absolute;
@@ -2291,14 +2284,17 @@ window.__ModuleLoader__.load({
   line-height: 16px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  flex: none;
 }
 .pb-wp-node svg { width: 12px; height: 12px; display: block; }
-.pb-wp-step[data-status="completed"] .pb-wp-node {
+.pb-wp-step[data-status="completed"] .pb-wp-node,
+.pb-wp-phasecard[data-status="completed"] .pb-wp-node {
   background: var(--dsw-alias-state-success-primary);
   border-color: var(--dsw-alias-state-success-primary);
   color: var(--dsw-alias-bg-base);
 }
-.pb-wp-step[data-status="in_progress"] .pb-wp-node {
+.pb-wp-step[data-status="in_progress"] .pb-wp-node,
+.pb-wp-phasecard[data-status="in_progress"] .pb-wp-node {
   border-color: var(--dsw-alias-state-business-primary);
   color: var(--dsw-alias-state-business-primary);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
@@ -2307,32 +2303,10 @@ window.__ModuleLoader__.load({
   animation: pb-wp-ring 2s ease-out infinite;
 }
 
-.pb-wp-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding-top: 1px;
-}
-.pb-wp-row-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-.pb-wp-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  color: var(--dsw-alias-label-primary);
-}
-.pb-wp-detail {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--dsw-alias-label-secondary);
-  overflow-wrap: anywhere;
-}
+.pb-wp-body { min-width: 0; display: flex; flex-direction: column; gap: 3px; padding-top: 1px; }
+.pb-wp-row-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.pb-wp-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; white-space: normal; color: var(--dsw-alias-label-primary); }
+.pb-wp-detail { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .pb-wp-phase {
   flex: none;
   padding: 0 6px;
@@ -2356,12 +2330,8 @@ window.__ModuleLoader__.load({
 }
 .pb-wp-idx { opacity: 0.8; }
 .pb-wp-sep { width: 3px; height: 3px; border-radius: 50%; background: currentColor; opacity: 0.55; }
-.pb-wp-step[data-status="completed"] .pb-wp-text {
-  color: var(--dsw-alias-label-secondary);
-}
-.pb-wp-step[data-status="pending"] .pb-wp-text {
-  color: var(--dsw-alias-label-primary);
-}
+.pb-wp-step[data-status="completed"] .pb-wp-text { color: var(--dsw-alias-label-secondary); }
+.pb-wp-step[data-status="pending"] .pb-wp-text { color: var(--dsw-alias-label-primary); }
 .pb-wp .pb-wp-list > .pb-wp-step[data-active="true"],
 .pb-wp .pb-wp-list > .pb-wp-step[data-active="true"]:hover {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, transparent);
@@ -2388,18 +2358,6 @@ window.__ModuleLoader__.load({
   font-weight: 600;
   white-space: nowrap;
 }
-.pb-wp-parallel-list {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-top: 2px;
-}
-.pb-wp-parallel-item {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--dsw-alias-label-secondary);
-  overflow-wrap: anywhere;
-}
 
 /* Inline Step Inspector */
 .pb-wp-inspector {
@@ -2412,18 +2370,8 @@ window.__ModuleLoader__.load({
   flex-direction: column;
   gap: 8px;
 }
-.pb-wp-insp-label {
-  font-size: 11px;
-  line-height: 15px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-secondary);
-}
-.pb-wp-insp-text {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-primary);
-  overflow-wrap: anywhere;
-}
+.pb-wp-insp-label { font-size: 11px; line-height: 15px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.pb-wp-insp-text { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
 .pb-wp-insp-foot {
   display: flex;
   align-items: center;
@@ -2446,9 +2394,7 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-state-idle-primary);
   box-shadow: none;
 }
-.pb-wp[data-stale="true"] .pb-wp-step[data-active="true"] .pb-wp-status {
-  color: var(--dsw-alias-label-secondary);
-}
+.pb-wp[data-stale="true"] .pb-wp-step[data-active="true"] .pb-wp-status { color: var(--dsw-alias-label-secondary); }
 
 /* ---------- Empty State ---------- */
 .pb-wp-empty {
@@ -2510,27 +2456,12 @@ window.__ModuleLoader__.load({
   border-radius: var(--dsw-radius-md, 12px);
   background: var(--dsw-alias-bg-layer-1);
 }
-.pb-wp-histhead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.pb-wp-histhead-left {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
+.pb-wp-histhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pb-wp-histhead-left { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .pb-wp-histtitle { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--dsw-alias-label-primary); white-space: nowrap; }
 .pb-wp-histmeta { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pb-wp-histpct { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); opacity: 0.78; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pb-wp-histtheme {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--dsw-alias-label-secondary);
-  overflow-wrap: anywhere;
-}
+.pb-wp-histtheme { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .pb-wp-histbar {
   display: block;
   height: 4px;
@@ -2538,17 +2469,8 @@ window.__ModuleLoader__.load({
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   overflow: hidden;
 }
-.pb-wp-histbar i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--dsw-alias-state-success-primary);
-  opacity: .8;
-}
-.pb-wp-histlist .pb-wp-step {
-  padding: 4px 6px;
-  cursor: default;
-}
+.pb-wp-histbar i { display: block; height: 100%; border-radius: inherit; background: var(--dsw-alias-state-success-primary); opacity: .8; }
+.pb-wp-histlist .pb-wp-step { padding: 4px 6px; cursor: default; }
 .pb-wp-histlist .pb-wp-step::after { display: none; }
 .pb-wp-histlist .pb-wp-node { width: 20px; height: 20px; font-size: 10px; }
 .pb-wp-histlist .pb-wp-text { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary); }
@@ -2612,12 +2534,12 @@ window.__ModuleLoader__.load({
 `
 
     /* =====================================================================
-     * Surface 1: Composer Dock (`ProgressBoard`) — Compact Live Radar
+     * Surface 1: Composer Dock (`ProgressBoard`) — Lightweight Outline Radar
      * ===================================================================== */
 
     function ProgressBoard(props) {
       const t = makeT(props)
-      const view = useWorkProgress(props)
+      const view = useWorkProgress(props, t)
       const noteRef = useRef(null)
       const listRef = useRef(null)
       const [open, setOpen] = useState(() => !readCollapsedPref())
@@ -2641,7 +2563,7 @@ window.__ModuleLoader__.load({
         }
       }, [view.activeIndex, view.total, open])
 
-      const { shown, steps, total, done, activeIndex, activeItem, activeStep, running, blank, stale, percent, isSingleMode, synthetic } = view
+      const { shown, steps, actionHeavy, outlinePhases, total, done, activeItem, activeStep, running, blank, stale, percent, isSingleMode, synthetic } = view
       const quiet = total === 0 && !running
       const complete = total > 0 && done === total
       const label = t('title')
@@ -2657,11 +2579,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'pb-count' }, t('noPlan'))))
       }
 
-      const statusKey = {
-        pending: 'statusPending',
-        in_progress: 'statusActive',
-        completed: 'statusDone',
-      }
+      const statusKey = { pending: 'statusPending', in_progress: 'statusActive', completed: 'statusDone' }
 
       const singleTitle = isSingleMode && steps[0] && steps[0].title
         ? steps[0].title
@@ -2670,8 +2588,8 @@ window.__ModuleLoader__.load({
       let summary = ''
       if (isSingleMode) {
         summary = complete
-          ? formatCopy(t, 'dockSingleDone', '单步已完成 · {task}', { task: clip(singleTitle, COMPACT_LIMIT) })
-          : formatCopy(t, 'dockSingleRunning', '单步执行 · {task}', { task: clip(singleTitle, COMPACT_LIMIT) })
+          ? formatCopy(t, 'dockSingleDone', '已完成 · {task}', { task: clip(singleTitle, COMPACT_LIMIT) })
+          : formatCopy(t, 'dockSingleRunning', '单步 · {task}', { task: clip(singleTitle, COMPACT_LIMIT) })
       } else if (total > 0) {
         const compactTask = !open && running && activeStep
           ? ` · ${clip(activeStep.title, COMPACT_LIMIT)}`
@@ -2762,40 +2680,61 @@ window.__ModuleLoader__.load({
         })
         : null)
 
-      // In Single-Step Mode, keep the composer dock ultra-clean (no multi-row list chrome).
+      // In the composer dock, if a list is action-heavy (6+ granular actions),
+      // render the crisp grouped outline phases so the dock always stays clean!
+      const dockRows = actionHeavy && outlinePhases.length > 0
+        ? outlinePhases.map((ph, idx) => ({
+          key: `p${idx}:${ph.key}`,
+          ordinal: String(idx + 1),
+          title: `${ph.phaseName} · ${ph.summary}`,
+          detail: `${ph.done}/${ph.total}`,
+          status: ph.status,
+          active: ph.status === 'in_progress',
+          flagged: ph.flagged > 0 && ph.status !== 'completed',
+        }))
+        : steps.map((step, index) => ({
+          key: `${index}:${step.raw}`,
+          ordinal: String(index + 1),
+          title: step.title,
+          detail: step.detail,
+          status: step.status,
+          active: step.status === 'in_progress',
+          flagged: step.flagged,
+        }))
+
       const stepList = total > 1 && open
         ? h('ul', { className: 'pb-steps', ref: listRef },
-          steps.map((step, index) => {
-            const active = step.status === 'in_progress'
-            const live = active && running && !stale
+          dockRows.map(row => {
+            const live = row.active && running && !stale
             return h('li', {
-              key: `${index}:${step.raw}`,
+              key: row.key,
               className: 'pb-step',
-              'data-status': step.status,
-              'data-active': active ? 'true' : undefined,
-              'data-flagged': step.flagged ? 'true' : undefined,
+              'data-status': row.status,
+              'data-active': row.active ? 'true' : undefined,
+              'data-flagged': row.flagged ? 'true' : undefined,
             },
             h('div', { className: 'pb-step-main' },
-              h('span', { className: 'pb-ordinal', 'aria-hidden': true }, String(index + 1)),
+              h('span', { className: 'pb-ordinal', 'aria-hidden': true }, row.ordinal),
               h('span', { className: 'pb-mark' },
-                step.status === 'completed'
+                row.status === 'completed'
                   ? h(CheckGlyph)
-                  : active ? h(ActiveGlyph, { live }) : h(PendingGlyph)),
+                  : row.active ? h(ActiveGlyph, { live }) : h(PendingGlyph)),
               h('span', { className: 'pb-label-wrap' },
-                h('span', { className: 'pb-label' }, step.title),
-                step.detail ? h('span', { className: 'pb-subdetail' }, step.detail) : null),
+                h('span', { className: 'pb-label' }, row.title),
+                row.detail ? h('span', { className: 'pb-subdetail' }, row.detail) : null),
               live
                 ? h('span', { className: 'pb-chip' }, t('statusActive'))
-                : h('span', { className: 'pb-sr' }, t(statusKey[step.status] || 'statusPending'))))
+                : h('span', { className: 'pb-sr' }, t(statusKey[row.status] || 'statusPending'))))
           }))
         : null
 
-      // Clear, accurate bottom status line.
       let taskLine = ''
       if (isSingleMode) {
         taskLine = complete ? singleTitle : (running ? singleTitle : t('idleLine'))
       } else if (complete && !running) {
-        taskLine = formatCopy(t, 'dockAllDone', '全部 {total} 项任务已完成', { total })
+        taskLine = synthetic
+          ? t('singleDoneTitle')
+          : formatCopy(t, 'dockAllDone', '全部 {total} 项任务已完成', { total })
       } else if (!running) {
         taskLine = t('idleLine')
       } else if (activeStep) {
@@ -2838,10 +2777,6 @@ window.__ModuleLoader__.load({
      * Surface 2: Right Sidebar Workbench (`BoardPanel` & `HistoryView`)
      * ===================================================================== */
 
-    /**
-     * Read-only session history archive with auto-generated round summaries
-     * and one-click round copy.
-     */
     function HistoryView(props) {
       const history = Array.isArray(props.history) ? props.history : EMPTY
       const tx = props.tx
@@ -2919,19 +2854,18 @@ window.__ModuleLoader__.load({
         }))
     }
 
-    /**
-     * Full right-sidebar workbench panel.
-     */
     function BoardPanel(props) {
       const t = makeT(props)
-      const view = useWorkProgress(props)
+      const view = useWorkProgress(props, t)
       const sessionKey = props && props.sessionId !== undefined ? String(props.sessionId) : ''
 
       const [historyOpen, setHistoryOpen] = useState(false)
       const [cursor, setCursor] = useState(-1)
       const [inspectedIdx, setInspectedIdx] = useState(-1)
-      const [statusFilter, setStatusFilter] = useState('all') // all | in_progress | pending | completed
-      const [copyState, setCopyState] = useState('idle') // idle | copied | error
+      const [expandedPhase, setExpandedPhase] = useState(-1)
+      const [listViewMode, setListViewMode] = useState('auto') // auto | outline | detail
+      const [statusFilter, setStatusFilter] = useState('all')
+      const [copyState, setCopyState] = useState('idle')
       const [jsonCopyState, setJsonCopyState] = useState('idle')
       const [stepCopyIdx, setStepCopyIdx] = useState(-1)
 
@@ -2941,12 +2875,13 @@ window.__ModuleLoader__.load({
       const prevSessionRef = useRef(sessionKey)
       const listRef = useRef(null)
 
-      // Reset interactive view state cleanly when switching sessions.
       if (prevSessionRef.current !== sessionKey) {
         prevSessionRef.current = sessionKey
         if (historyOpen) setHistoryOpen(false)
         if (cursor !== -1) setCursor(-1)
         if (inspectedIdx !== -1) setInspectedIdx(-1)
+        if (expandedPhase !== -1) setExpandedPhase(-1)
+        if (listViewMode !== 'auto') setListViewMode('auto')
         if (statusFilter !== 'all') setStatusFilter('all')
       }
 
@@ -3001,7 +2936,6 @@ window.__ModuleLoader__.load({
         p.then(doneMark, () => flash('error'))
       }
 
-      // Auto-scroll active or cursor row into view.
       useEffect(() => {
         const box = listRef.current
         if (!box) return
@@ -3012,7 +2946,7 @@ window.__ModuleLoader__.load({
       }, [view.activeIndex, view.total, cursor, statusFilter])
 
       const label = t('title')
-      const { total, done, activeCount, pendingCount, steps, history, isSingleMode, synthetic } = view
+      const { total, done, activeCount, pendingCount, steps, actionHeavy, outlinePhases, history, isSingleMode, synthetic } = view
       const empty = total === 0
       const complete = !empty && done === total
       const live = view.running && !view.stale
@@ -3032,7 +2966,8 @@ window.__ModuleLoader__.load({
       const elapsedText = formatDuration(view.elapsedMs)
       const etaText = formatDuration(view.etaMs)
 
-      // Filter steps for the interactive multi-step workspace.
+      const showingGroupedOutline = actionHeavy && outlinePhases.length > 0 && (listViewMode === 'auto' || listViewMode === 'outline')
+
       const filteredSteps = statusFilter === 'all'
         ? steps
         : steps.filter(s => s.status === statusFilter)
@@ -3062,14 +2997,13 @@ window.__ModuleLoader__.load({
         else setCursor(Math.max(0, safeCursor - 1))
       }
 
-      // Jump from segmented progress bar directly to a step.
       const onSegmentSelect = idx => {
+        setListViewMode('detail')
         setStatusFilter('all')
         setCursor(idx)
         setInspectedIdx(prev => (prev === idx ? -1 : idx))
       }
 
-      // Focus card data for multi-step mode.
       let focusKicker = ''
       let focusTitle = ''
       let focusDetail = ''
@@ -3077,7 +3011,7 @@ window.__ModuleLoader__.load({
       let focusMuted = false
       if (complete) {
         focusKicker = stateText
-        focusTitle = tx('allDoneLine', '全部 {total} 项步骤已完成', { total })
+        focusTitle = synthetic ? t('singleDoneTitle') : tx('allDoneLine', '全部 {total} 项步骤已完成', { total })
       } else if (view.activeSteps.length > 1) {
         focusKicker = tx('parallelActive', '并行执行 · {n} 项任务进行中', { n: view.activeSteps.length })
         focusTitle = view.activeSteps[0].title
@@ -3099,7 +3033,7 @@ window.__ModuleLoader__.load({
         focusMuted = true
       }
 
-      const showFilters = total >= 3
+      const showFilters = !showingGroupedOutline && !synthetic && total >= 3
       const filterDefs = [
         { id: 'all', label: tx('filterAll', '全部'), count: total },
         { id: 'in_progress', label: tx('filterActive', '进行中'), count: activeCount },
@@ -3107,7 +3041,6 @@ window.__ModuleLoader__.load({
         { id: 'completed', label: tx('filterDone', '已完成'), count: done },
       ]
 
-      /** Single-step dedicated focus card. */
       const renderSingleCard = () => {
         const singleStep = steps[0]
         const titleText = singleStep && singleStep.title
@@ -3119,7 +3052,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pb-wp-single-top' },
             h('span', { className: 'pb-wp-single-kicker' },
               h(SingleFocusGlyph),
-              tx('singleKicker', '简单任务 · 单步执行')),
+              tx('singleKicker', '精简任务 · 单步目标')),
             elapsedText
               ? h('span', { className: 'pb-wp-elapsed' }, h(ClockGlyph), elapsedText)
               : null),
@@ -3151,13 +3084,47 @@ window.__ModuleLoader__.load({
             complete ? t('singleDoneHint') : t('singleRunningHint')))
       }
 
-      /** Multi-step timeline row with inline expandable inspector. */
+      const renderGroupedPhases = () => h('div', { className: 'pb-wp-phases' },
+        h('p', { className: 'pb-wp-note' },
+          h(PbWpInfoGlyph),
+          h('span', null, tx('outlineGroupedHint', '已自动将 {total} 条细粒度动作归组为 {phases} 个清晰大纲阶段。', {
+            total,
+            phases: outlinePhases.length,
+          }))),
+        outlinePhases.map(ph => {
+          const isOpen = expandedPhase === ph.index
+          return h('div', {
+            key: 'ph' + ph.index,
+            className: 'pb-wp-phasecard',
+            'data-status': ph.status,
+            onClick: () => setExpandedPhase(prev => (prev === ph.index ? -1 : ph.index)),
+          },
+          h('div', { className: 'pb-wp-phasehead' },
+            h('span', { className: 'pb-wp-node', 'aria-hidden': 'true' },
+              ph.status === 'completed'
+                ? h(CheckGlyph)
+                : ph.status === 'in_progress'
+                  ? h(ActiveGlyph, { live })
+                  : String(ph.index + 1)),
+            h('span', { className: 'pb-wp-phasetitle' }, ph.phaseName),
+            h('span', { className: 'pb-wp-phasemeta' }, `${ph.done}/${ph.total}`)),
+          h('p', { className: 'pb-wp-phasesum' }, ph.summary),
+          isOpen
+            ? h('ol', { className: 'pb-wp-phasesubs' },
+              ph.steps.map(st => h('li', {
+                key: 'sub' + st.index,
+                className: 'pb-wp-phasesub',
+                'data-status': st.status,
+              }, `${st.index + 1}. ${st.title}`)))
+            : null)
+        }))
+
       const renderStepRow = (step, visiblePos) => {
         const isActive = step.status === 'in_progress'
         const isInspected = inspectedIdx === step.index
         const isCursor = visiblePos === safeCursor
         const stepElapsed = formatDuration(step.elapsedMs)
-        const phaseText = step.phaseLabelKey ? t(step.phaseLabelKey) : ''
+        const phaseText = !step.synthetic && step.phaseLabelKey ? t(step.phaseLabelKey) : ''
 
         return h('li', {
           key: 's' + step.index,
@@ -3270,19 +3237,19 @@ window.__ModuleLoader__.load({
       // 2. Stale / Interrupted Notices
       view.stale && !empty && !historyOpen && h('p', { className: 'pb-wp-note' },
         h(PbWpInfoGlyph),
-        h('span', null, tx('staleNotice', '当前展示的是上一轮任务大纲，本轮尚未生成新的多步计划。'))),
+        h('span', null, tx('staleNotice', '当前展示的是上一轮任务大纲，本轮尚未生成新规划。'))),
       view.interrupted && !empty && !historyOpen && h('p', { className: 'pb-wp-note pb-wp-note-warn' },
         h(PbWpInfoGlyph),
-        h('span', null, tx('interruptedNotice', '本轮在任务未全部完成时已停止，可继续发消息让智能体接着推进。'))),
+        h('span', null, tx('interruptedNotice', '本轮在任务未全部完成时已停止，可继续发消息接着推进。'))),
 
-      // 3A. Single-Step Adaptive Focus View
+      // 3A. Single-Step Focused View
       !empty && !historyOpen && isSingleMode && renderSingleCard(),
 
       // 3B. Multi-Step Executive Summary & KPI Card
       !empty && !historyOpen && !isSingleMode && h('div', { className: 'pb-wp-sum' },
         h('div', { className: 'pb-wp-exec' },
           h('div', { className: 'pb-wp-exec-kicker' },
-            h('span', null, tx('overviewTitle', '本轮总结')),
+            h('span', null, tx('overviewTitle', '本轮总览')),
             (elapsedText || etaText || view.etaOverrun)
               ? h('span', { className: 'pb-wp-elapsed' },
                 elapsedText ? h(ClockGlyph) : null,
@@ -3326,11 +3293,11 @@ window.__ModuleLoader__.load({
           }))
           : h('span', { className: 'pb-wp-track-fill', style: { width: view.percent + '%' } }))),
 
-      // 4. Multi-Step Focus & Context Relay Card (Done -> Now -> Next)
+      // 4. Focus & Context Relay Card (Done -> Now -> Next)
       !empty && !historyOpen && !isSingleMode && h('div', { className: 'pb-wp-focus' },
         h('div', { className: 'pb-wp-focus-head' },
           h('span', { className: 'pb-wp-focus-k' }, focusKicker),
-          focusPhase ? h('span', { className: 'pb-wp-phase' }, focusPhase) : null),
+          focusPhase && !synthetic ? h('span', { className: 'pb-wp-phase' }, focusPhase) : null),
         h('p', { className: 'pb-wp-focus-title', 'data-muted': String(focusMuted) }, focusTitle),
         focusDetail ? h('p', { className: 'pb-wp-focus-detail' }, focusDetail) : null,
         view.activeSteps.length > 1 && !complete && h('div', { className: 'pb-wp-parallel-list' },
@@ -3344,15 +3311,30 @@ window.__ModuleLoader__.load({
             h('span', { className: 'pb-wp-relay-k' }, tx('nextPendingLabel', '下一步')),
             h('span', { className: 'pb-wp-relay-v', title: view.nextPendingStep.title }, view.nextPendingStep.title)))),
 
-      // 5. Interactive Filterable Step Workspace
+      // 5. Task Outline Workspace (with automatic Outline/Detail switch for action-heavy lists)
       !empty && !historyOpen && !isSingleMode && h('div', { className: 'pb-wp-workspace' },
         h('div', { className: 'pb-wp-listhead' },
-          h('span', null, tx('listTitle', '工作步骤')),
-          h('span', { className: 'pb-wp-listcount' }, filteredSteps.length === total ? total : `${filteredSteps.length}/${total}`),
+          h('span', null, tx('listTitle', '任务大纲')),
+          h('span', { className: 'pb-wp-listcount' }, showingGroupedOutline
+            ? `${outlinePhases.length}`
+            : (filteredSteps.length === total ? total : `${filteredSteps.length}/${total}`)),
           h('span', { className: 'pb-wp-grow', 'aria-hidden': 'true' }),
-          total >= KEY_HINT_FROM && h('span', { className: 'pb-wp-kbd' },
+          actionHeavy && outlinePhases.length > 0 && h('div', { className: 'pb-wp-segswitch', role: 'group' },
+            h('button', {
+              type: 'button',
+              className: 'pb-wp-segopt',
+              'data-active': showingGroupedOutline ? 'true' : 'false',
+              onClick: () => setListViewMode('outline'),
+            }, tx('viewOutline', '大纲')),
+            h('button', {
+              type: 'button',
+              className: 'pb-wp-segopt',
+              'data-active': !showingGroupedOutline ? 'true' : 'false',
+              onClick: () => setListViewMode('detail'),
+            }, tx('viewDetail', '明细'))),
+          !showingGroupedOutline && total >= KEY_HINT_FROM && h('span', { className: 'pb-wp-kbd' },
             tx('keyHint', '↑↓ 选择 · 空格详情 · Enter 复制'))),
-        showFilters && h('div', { className: 'pb-wp-filters', role: 'group', 'aria-label': tx('listTitle', '工作步骤') },
+        showFilters && h('div', { className: 'pb-wp-filters', role: 'group', 'aria-label': tx('listTitle', '任务大纲') },
           filterDefs.map(fd => h('button', {
             key: fd.id,
             type: 'button',
@@ -3363,25 +3345,27 @@ window.__ModuleLoader__.load({
           },
           fd.label,
           h('span', { className: 'pb-wp-filter-n' }, fd.count)))),
-        filteredSteps.length === 0
-          ? h('p', { className: 'pb-wp-filter-empty' }, tx('filterEmpty', '当前筛选下没有步骤。'))
-          : h('ol', {
-            className: 'pb-wp-list',
-            ref: listRef,
-            tabIndex: 0,
-            onKeyDown: onListKey,
-            onClick: event => {
-              const box = event && event.currentTarget
-              if (box && typeof box.focus === 'function') box.focus()
+        showingGroupedOutline
+          ? renderGroupedPhases()
+          : (filteredSteps.length === 0
+            ? h('p', { className: 'pb-wp-filter-empty' }, tx('filterEmpty', '当前筛选下没有步骤。'))
+            : h('ol', {
+              className: 'pb-wp-list',
+              ref: listRef,
+              tabIndex: 0,
+              onKeyDown: onListKey,
+              onClick: event => {
+                const box = event && event.currentTarget
+                if (box && typeof box.focus === 'function') box.focus()
+              },
+              'aria-label': tx('listTitle', '任务大纲'),
             },
-            'aria-label': tx('listTitle', '工作步骤'),
-          },
-          filteredSteps.map((step, pos) => renderStepRow(step, pos)))),
+            filteredSteps.map((step, pos) => renderStepRow(step, pos))))),
 
       // 6. Session History View
       historyOpen && h(HistoryView, { history, tx, t }),
 
-      // 7. Empty Standby State (when idle & no history view open)
+      // 7. Empty Standby State
       empty && !historyOpen && h('div', { className: 'pb-wp-empty' },
         h('span', { className: 'pb-wp-empty-ico', 'aria-hidden': 'true' }, h(BoardGlyph)),
         h('p', { className: 'pb-wp-empty-title' }, t('noPlan')),
@@ -3389,7 +3373,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'pb-wp-ghost', 'aria-hidden': 'true' },
           [0, 1, 2].map(i => h('span', { key: i, className: 'pb-wp-ghost-row' }, h('i'), h('b'))))),
 
-      // Live copy announcement for screen readers
+      // Screen reader live announcement
       h('span', { className: 'pb-wp-sr', role: 'status', 'aria-live': 'polite' },
         copyState === 'idle' ? '' : copyLabel))
     }
@@ -3406,13 +3390,14 @@ window.__ModuleLoader__.load({
     return {
       name: 'progress-board',
       inject: ['slots', 'locale'],
-      // Exported for direct offline acceptance & unit testing.
       HistoryView,
       summarizeStep,
       summarizeRound,
       normalizeStatus,
       buildExecutiveSummary,
       planJsonSnapshot,
+      isActionHeavyPlan,
+      groupIntoOutlinePhases,
       apply(ctx) {
         if (typeof window !== 'undefined') {
           window.__DSH_PROGRESS_BOARD = { version: BUILD_VERSION }
@@ -3453,8 +3438,8 @@ window.__ModuleLoader__.load({
                 order: 20,
                 title: tabTitle,
                 description: () => (preferChinese()
-                  ? '工作总结、单步/多步进度面板、步骤详情与历史轮次'
-                  : 'Work summary, single/multi-step progress, step inspector, and round history'),
+                  ? '清晰任务大纲、简单任务步骤展示、右侧完整工作台与历史轮次'
+                  : 'Clear task outlines, simple-task steps, full right-sidebar workbench, and round history'),
               }],
             }
             scope.effect(() => {

@@ -1,14 +1,17 @@
 /**
- * Offline acceptance & unit test suite for `dsh-progress-board-pro` (v2.0).
+ * Offline acceptance & unit test suite for `dsh-progress-board-pro` (v3.0.0).
  *
  * Runs with any Node.js >= 18 (zero dependencies):
- * 1. Evaluates `client.js` against a minimal React/hook shim and asserts
- *    registration, error boundary + recovery, smart step summarization,
- *    executive summary, smart single-step mode, redesigned sidebar workbench,
- *    filters, inspector, parallel/blocked/interrupted states, chat multi-round
- *    history recovery, JSON export, keyboard navigation, and dynamic stability.
- * 2. Tests the Host-side progress guard in `index.js` (mid-turn nudge,
- *    turn-end auto-completion, and every safety boundary).
+ * 1. Client acceptance & unit tests: registration, error boundary + retry,
+ *    short-sentence outline distiller (action-chatter prefix stripping),
+ *    automatic outline-phase grouping for action-heavy plans, clean simple-task
+ *    micro-outline (never echoes raw user prompt), redesigned right-sidebar
+ *    workbench, filters, inspector, parallel/blocked/interrupted states,
+ *    chat multi-round history recovery, JSON export, keyboard navigation,
+ *    and anti-flicker dynamic stability.
+ * 2. Host engine tests (`index.js`): turn-start `systemPrompt.section` outline
+ *    policy injection (with Timeline yield), missing-outline rescue nudge,
+ *    mid-turn stale sync reminder, and safe turn-end auto-completion.
  *
  *   node test/board.test.cjs
  */
@@ -163,8 +166,8 @@ check('failed board states the failure and offers retry', texts(fallback).join('
 const retryBtn = find(fallback, 'pb-retry')
 check('retry button resets error boundary', retryBtn !== null && (retryBtn.props.onClick(), instance.state.failed === false))
 
-// --- smart step summarization ---------------------------------------------
-console.log('step summarization')
+// --- short-sentence outline distiller & action folding --------------------
+console.log('outline distiller & action folding')
 const s1 = mod.summarizeStep({ content: '1. 定位 20 分钟延迟：检查 websocket 心跳与断连重试逻辑', status: 'in_progress' }, 0)
 check('strips leading numbering and splits headline/detail', s1.title === '定位 20 分钟延迟' && s1.detail === '检查 websocket 心跳与断连重试逻辑', s1)
 check('detects analyze phase', s1.phaseKey === 'analyze', s1.phaseKey)
@@ -177,6 +180,26 @@ check('preserves short clean task intact', s3.title === TASK && s3.detail === ''
 
 const s4 = mod.summarizeStep({ content: '⚠️ 接口 500 阻塞：等待鉴权修复', status: 'in_progress' }, 2)
 check('detects blocked/flagged step marker', s4.flagged === true, s4)
+
+const s5 = mod.summarizeStep({ content: '编辑 client.js：重构侧边栏任务大纲视图', status: 'in_progress' }, 0)
+check('promotes goal sentence over low-level action prefix', s5.title === '重构侧边栏任务大纲视图' && s5.detail === '编辑 client.js', s5)
+
+const s6 = mod.summarizeStep({ content: '并行 A：核对客户端槽位注册契约', status: 'completed' }, 0)
+check('promotes goal sentence over parallel placeholder prefix', s6.title === '核对客户端槽位注册契约' && s6.detail === '并行 A', s6)
+
+const actionHeavyItems = [
+  { content: '采集 Host guard 默认阈值与提醒文案', status: 'completed' },
+  { content: '失败：访问不存在的运行时目录', status: 'completed' },
+  { content: '⚠ 探测 GUI 端点可访问性', status: 'completed' },
+  { content: '并行 A：统计 client.js 槽位注册点数量', status: 'completed' },
+  { content: '并行 B：统计 index.js 导出面与注入点', status: 'completed' },
+  { content: '阻塞：连续状态回写压抗闪屏缓存', status: 'in_progress' },
+  { content: '空窗 12s 压 ETA 与久未更新提醒', status: 'pending' },
+  { content: '汇总验证结论并交付', status: 'pending' },
+].map((it, idx) => mod.summarizeStep(it, idx))
+check('detects action-heavy granular todo list', mod.isActionHeavyPlan(actionHeavyItems) === true)
+const phases = mod.groupIntoOutlinePhases(actionHeavyItems, k => k)
+check('folds 8 granular actions into <= 4 clean outline phases', phases.length >= 2 && phases.length <= 4, phases.length)
 
 check('normalizes status aliases safely',
   mod.normalizeStatus('done') === 'completed' &&
@@ -271,26 +294,35 @@ check('panel renders status filter pills for 3+ tasks', findAll(panelBody, n => 
 const activeRow = findAll(panelBody, n => n.props['aria-current'] === 'step' || n.props['data-active'] === 'true')[0] || null
 check('panel marks the active task', activeRow !== null)
 
-// Test inline step inspector on click
 const stepRows = findAll(panelBody, n => n.props.className === 'pb-row pb-wp-step')
 stepRows[1].props.onClick()
 const panelExpanded = render(panelElement.type, panelElement.props, true)
 check('clicking a step opens inline step inspector', find(panelExpanded, 'pb-wp-inspector') !== null)
 
-// Test JSON snapshot export
+// Action-heavy plan defaults to grouped Outline View with Outline/Detail switch
+const heavyPanel = render(panelElement.type, {
+  ...panelElement.props,
+  sessionId: 'heavy-session',
+  useProjection: () => actionHeavyItems.map(s => ({ content: s.raw, status: s.status })),
+  useSession: s => s({ running: true }),
+  useChat: s => s(noChat),
+})
+check('action-heavy plan auto-groups into outline phase cards', find(heavyPanel, 'pb-wp-phases') !== null && find(heavyPanel, 'pb-wp-segswitch') !== null)
+
+// JSON snapshot export
 let jsonCopied = null
 globalThis.navigator = { clipboard: { writeText(value) { jsonCopied = value; return Promise.resolve() } } }
 const jsonBtn = findAll(panelBody, n => n.type === 'button' && n.props['aria-label'] === '复制 JSON 快照')[0]
 check('panel provides JSON snapshot export button', jsonBtn !== null && jsonBtn !== undefined)
 if (jsonBtn) jsonBtn.props.onClick()
-check('JSON snapshot is valid structured JSON', (() => {
+check('JSON snapshot is valid structured JSON (v3.0.0)', (() => {
   try {
     const obj = JSON.parse(jsonCopied)
-    return obj && obj.version === '2.0.0' && obj.metrics && obj.metrics.total === 3 && obj.steps.length === 3
+    return obj && obj.version === '3.0.0' && obj.metrics && obj.metrics.total === 3 && obj.steps.length === 3
   } catch { return false }
 })())
 
-// Test parallel active steps + blocked marker + interrupted turn
+// Parallel active + blocked + interrupted
 const parallelPlan = [
   { content: '定位延迟', status: 'completed' },
   { content: '排查前端渲染', status: 'in_progress' },
@@ -319,36 +351,35 @@ check('detects interrupted turn when inactive with in_progress steps',
 const dockRegistration = secondRegistrations.find((entry) => entry.options.name === 'conversation.input.dock')
 check('composer board registers alongside the sidebar entry', dockRegistration !== undefined)
 
-// --- smart single-step adaptive mode --------------------------------------
-console.log('single-step adaptive mode')
-const implicitSinglePanel = render(panelElement.type, {
+// --- simple-task clean outline (never echoes raw user prompt!) ------------
+console.log('simple-task clean outline')
+const rawUserPrompt = '已重启，进行空任务试运行'
+const simpleZeroTodoPanel = render(panelElement.type, {
   ...panelElement.props,
-  sessionId: 'simple-implicit',
+  sessionId: 'simple-micro',
   useProjection: () => null,
   useSession: s => s({ running: true, blank: false }),
   useChat: s => s({
     nodes: {
-      values: () => [{ kind: 'user', anchorSeq: 1, text: '帮我把这段 JSON 格式化一下' }],
+      values: () => [{ kind: 'user', anchorSeq: 1, text: rawUserPrompt }],
     },
   }),
 })
-check('implicit simple running task switches to single-step mode (not empty state)',
-  implicitSinglePanel.props['data-mode'] === 'single' && find(implicitSinglePanel, 'pb-wp-single') !== null && find(implicitSinglePanel, 'pb-wp-empty') === null)
-check('extracts safe user cue as single-step title',
-  texts(find(implicitSinglePanel, 'pb-wp-single')).some(v => v.includes('帮我把这段 JSON 格式化一下')))
+const microTexts = texts(simpleZeroTodoPanel)
+check('simple zero-todo running task shows clean 3-step micro-outline (never empty)',
+  find(simpleZeroTodoPanel, 'pb-wp-empty') === null && microTexts.includes('理解任务目标') && microTexts.includes('分析并处理当前任务'))
+check('never echoes raw user prompt as task title', !microTexts.some(v => v.includes(rawUserPrompt)))
 
-// Explicit 1-step todo_write switches to single-step focus card
 const explicitSinglePanel = render(panelElement.type, {
   ...panelElement.props,
   sessionId: 'simple-explicit',
-  useProjection: () => [{ content: '检查当前分支 git status', status: 'in_progress' }],
+  useProjection: () => [{ content: '检查当前分支状态', status: 'in_progress' }],
   useSession: s => s({ running: true }),
   useChat: s => s(noChat),
 })
-check('1-item todo_write uses single-step focus layout',
+check('1-item todo_write uses focused single-step card',
   explicitSinglePanel.props['data-mode'] === 'single' && find(explicitSinglePanel, 'pb-wp-single') !== null)
 
-// New simple user turn after an earlier multi-step round switches cleanly to single-step mode
 const afterOldRoundChat = {
   nodes: {
     values: () => [
@@ -364,12 +395,11 @@ const newSimpleAfterOld = render(panelElement.type, {
   useSession: s => s({ running: true }),
   useChat: s => s(afterOldRoundChat),
 })
-check('new simple turn after old plan switches to single-step instead of showing stale old plan',
-  newSimpleAfterOld.props['data-mode'] === 'single' && find(newSimpleAfterOld, 'pb-wp-single') !== null)
+check('new simple turn after old plan shows fresh micro-outline instead of stale old plan',
+  newSimpleAfterOld.props['data-stale'] === 'false' && texts(newSimpleAfterOld).includes('分析并处理当前任务'))
 
-// --- dynamic stability (anti-flicker + session isolation) -----------------
+// --- dynamic stability ----------------------------------------------------
 console.log('dynamic stability')
-// Start running with plan, then simulate a transient null projection frame while still running
 render(panelElement.type, {
   ...panelElement.props,
   sessionId: 'flicker-test',
@@ -409,7 +439,6 @@ const capped = storedHistory('hist-b')
 check('history keeps the newest five rounds', capped.length === 5, capped.length)
 check('history is newest first', capped.map((round) => round.items[0].content).join(',') === '轮次5,轮次4,轮次3,轮次2,轮次1', capped.map((round) => round.items[0].content))
 
-// Multi-round recovery from chat snapshot (survives DSH port restart)
 const multiRoundChat = {
   nodes: {
     values: () => [
@@ -495,13 +524,25 @@ const emptyHistory = render(mod.HistoryView, { history: [], tx })
 check('empty history explains itself', texts(emptyHistory).join('').includes('还没有历史大纲'), texts(emptyHistory))
 check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') && code.includes('@keyframes pb-wp-cue'))
 
-// --- host progress guard (index.js) ---------------------------------------
+// --- host v3.0 outline policy + progress guard (index.js) -----------------
 ;(async () => {
-  console.log('host progress guard')
+  console.log('host v3.0 outline policy & progress guard')
   const hostMod = await import(pathToFileURL(path.join(__dirname, '..', 'index.js')).href)
   const handlers = new Map()
   const appended = []
+  const registeredSections = []
   let projectedTodos = null
+  let todoToolAvailable = true
+
+  const fakeAgent = {
+    tools: { has: name => (name === 'todo_write' ? todoToolAvailable : true) },
+    ctx: {
+      effect(fn) { return fn() },
+      systemPrompt: {
+        section(def) { registeredSections.push(def); return () => {} },
+      },
+    },
+  }
   const fakeSession = {
     snapshotEvents: () => [],
     append(type, data) {
@@ -510,45 +551,70 @@ check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') 
     },
   }
   const fakeScope = {
+    agents: { list: () => [fakeAgent] },
     sessions: { list: () => [fakeSession] },
     sessionProjections: { stateOf: (_s, k) => (k === 'todos' ? projectedTodos : undefined) },
     on(evt, fn) { handlers.set(evt, fn) },
   }
   hostMod.apply({
-    inject(_deps, cb) { cb(fakeScope) },
-  }, { stepThreshold: 2, callThreshold: 3, autoCompleteOnTurnEnd: true })
+    inject(deps, cb) {
+      if (deps.includes('agents')) cb({ agents: fakeScope.agents, on: fakeScope.on })
+      else if (deps.includes('sessions')) cb(fakeScope)
+    },
+  }, { stepThreshold: 2, callThreshold: 3, rescueCallThreshold: 2, autoCompleteOnTurnEnd: true })
+
+  // 1. Turn-start systemPrompt.section injection
+  check('registers Turn-Start outline policy via systemPrompt.section',
+    registeredSections.length === 1 && registeredSections[0].name === 'progress-board-outline-policy')
+  check('outline policy instructs short-sentence todo_write planning before work',
+    registeredSections[0].text().includes('todo_write') && registeredSections[0].text().includes('6–16'))
+  todoToolAvailable = false
+  check('outline policy yields silently when todo_write is disabled (Timeline compat)',
+    registeredSections[0].text() === '')
+  todoToolAvailable = true
 
   const emit = (evt, ...args) => handlers.get(evt)?.(...args)
+
+  // 2. Missing-outline rescue when model skips todo_write for 2 work calls
   emit('session/event', fakeSession, { seq: 1, type: 'turn/start', data: { turn: 1 } })
-  projectedTodos = [{ content: '排查原因', status: 'in_progress' }, { content: '验证修复', status: 'pending' }]
-  emit('session/event', fakeSession, { seq: 2, type: 'todo/write', data: { todos: projectedTodos } })
-  // Step 1 without todo_write
-  emit('session/event', fakeSession, { seq: 3, type: 'step/start', data: { step: 1 } })
-  emit('session/event', fakeSession, { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'read_file' }] } } })
-  emit('session/event', fakeSession, { seq: 5, type: 'tool/call', data: { name: 'read_file' } })
-  const res1 = await emit('tools/post-execute', { name: 'read_file', agent: { session: fakeSession } }, {}, async () => ({ kind: 'allow' }))
-  check('does not nudge before threshold', !res1.additionalContexts || res1.additionalContexts.length === 0)
+  emit('session/event', fakeSession, { seq: 2, type: 'step/start', data: { step: 1 } })
+  emit('session/event', fakeSession, { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'read_file' }, { type: 'tool-call', name: 'grep' }] } } })
+  emit('session/event', fakeSession, { seq: 4, type: 'tool/call', data: { name: 'read_file' } })
+  emit('session/event', fakeSession, { seq: 5, type: 'tool/call', data: { name: 'grep' } })
+  const r1 = await emit('tools/post-execute', { name: 'read_file', agent: { session: fakeSession, tools: fakeAgent.tools } }, {}, async () => ({ kind: 'allow' }))
+  check('waits for batch end before missing-outline rescue', !r1.additionalContexts)
+  const r2 = await emit('tools/post-execute', { name: 'grep', agent: { session: fakeSession, tools: fakeAgent.tools } }, {}, async () => ({ kind: 'allow' }))
+  check('rescues missing outline once rescueCallThreshold is reached',
+    Array.isArray(r2.additionalContexts) && r2.additionalContexts[0].source.kind === 'progress-board-outline-rescue')
   emit('session/event', fakeSession, { seq: 6, type: 'step/end', data: { step: 1 } })
 
-  // Step 2 without todo_write -> hits stepThreshold = 2
-  emit('session/event', fakeSession, { seq: 7, type: 'step/start', data: { step: 2 } })
-  emit('session/event', fakeSession, { seq: 8, type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'bash' }] } } })
-  emit('session/event', fakeSession, { seq: 9, type: 'tool/call', data: { name: 'bash' } })
-  const res2 = await emit('tools/post-execute', { name: 'bash', agent: { session: fakeSession } }, {}, async () => ({ kind: 'allow' }))
-  check('injects compact progress reminder once stepThreshold is met', Array.isArray(res2.additionalContexts) && res2.additionalContexts.length === 1)
-  emit('session/event', fakeSession, { seq: 10, type: 'step/end', data: { step: 2 } })
+  // 3. Stale-progress sync nudge & safe turn-end completion
+  emit('session/event', fakeSession, { seq: 10, type: 'turn/start', data: { turn: 2 } })
+  projectedTodos = [{ content: '排查配置差异', status: 'in_progress' }, { content: '回归验证生效', status: 'pending' }]
+  emit('session/event', fakeSession, { seq: 11, type: 'todo/write', data: { todos: projectedTodos } })
+  emit('session/event', fakeSession, { seq: 12, type: 'step/start', data: { step: 1 } })
+  emit('session/event', fakeSession, { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'read_file' }] } } })
+  emit('session/event', fakeSession, { seq: 14, type: 'tool/call', data: { name: 'read_file' } })
+  const res1 = await emit('tools/post-execute', { name: 'read_file', agent: { session: fakeSession, tools: fakeAgent.tools } }, {}, async () => ({ kind: 'allow' }))
+  check('does not nudge before threshold', !res1.additionalContexts || res1.additionalContexts.length === 0)
+  emit('session/event', fakeSession, { seq: 15, type: 'step/end', data: { step: 1 } })
 
-  // Normal turn-end completes stranded tasks
-  emit('agent/turn-stopping', { agent: { session: fakeSession, inbox: { nextStep: [] } }, turn: 1, signal: { aborted: false } })
+  emit('session/event', fakeSession, { seq: 16, type: 'step/start', data: { step: 2 } })
+  emit('session/event', fakeSession, { seq: 17, type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'bash' }] } } })
+  emit('session/event', fakeSession, { seq: 18, type: 'tool/call', data: { name: 'bash' } })
+  const res2 = await emit('tools/post-execute', { name: 'bash', agent: { session: fakeSession, tools: fakeAgent.tools } }, {}, async () => ({ kind: 'allow' }))
+  check('injects compact progress reminder once stepThreshold is met', Array.isArray(res2.additionalContexts) && res2.additionalContexts.length === 1)
+  emit('session/event', fakeSession, { seq: 19, type: 'step/end', data: { step: 2 } })
+
+  emit('agent/turn-stopping', { agent: { session: fakeSession, inbox: { nextStep: [] } }, turn: 2, signal: { aborted: false } })
   check('completes stranded tasks on normal turn end', appended.length === 1 && appended[0].data.todos.every(t => t.status === 'completed'), appended)
 
-  // Aborted turn does NOT auto-complete
   appended.length = 0
-  emit('session/event', fakeSession, { seq: 11, type: 'turn/start', data: { turn: 2 } })
+  emit('session/event', fakeSession, { seq: 20, type: 'turn/start', data: { turn: 3 } })
   projectedTodos = [{ content: '被中止的任务', status: 'in_progress' }]
-  emit('session/event', fakeSession, { seq: 12, type: 'todo/write', data: { todos: projectedTodos } })
-  emit('session/event', fakeSession, { seq: 13, type: 'tool/call', data: { name: 'bash' } })
-  emit('agent/turn-stopping', { agent: { session: fakeSession, inbox: { nextStep: [] } }, turn: 2, signal: { aborted: true } })
+  emit('session/event', fakeSession, { seq: 21, type: 'todo/write', data: { todos: projectedTodos } })
+  emit('session/event', fakeSession, { seq: 22, type: 'tool/call', data: { name: 'bash' } })
+  emit('agent/turn-stopping', { agent: { session: fakeSession, inbox: { nextStep: [] } }, turn: 3, signal: { aborted: true } })
   check('never auto-completes aborted turns', appended.length === 0)
 
   console.log(failures === 0 ? '\nPASS' : `\nFAILED (${failures})`)
