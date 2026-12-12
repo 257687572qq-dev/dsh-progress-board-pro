@@ -3,6 +3,13 @@
 All notable changes to this plugin are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 3.0.0 - 2026-12-13
+
+- **Turn-Start Short-Sentence Outline Policy (`index.js` via `systemPrompt.section`)**: injects a concise planning discipline before step 1 of every turn (covering both complex and simple tasks), guiding the model to emit 6–16 char goal-oriented milestones via `todo_write` while forbidding low-level tool-action chatter (`读取/编辑/注入/采集/探测/运行命令`) and chat-text pollution. Yields silently when official Timeline disables `todo_write`.
+- **Missing-Outline Rescue & Tighter Sync Guard (`index.js`)**: if a turn runs 2+ work tools without calling `todo_write`, injects a one-shot reminder to establish a 2–4 item short-sentence outline; sync thresholds tightened to `stepThreshold: 2` / `callThreshold: 4` with safe turn-end auto-completion.
+- **Short-Sentence Action Cleaning & Automatic Outline Phase Grouping (`client.js`)**: strips low-level action prefixes (`编辑 ...：` / `并行 A：`) to promote crisp outcome titles; long action-heavy lists (6+ granular actions) automatically fold into ≤4 clean milestone phases with a one-click `大纲 / 明细` switcher.
+- **Simple-Task Clean Micro-Outline (Zero Prompt Echoing)**: turns without `todo_write` never echo the user's raw prompt and never dump tool counts — instead showing a clean 3-step micro-outline (`理解任务目标 → 分析并处理当前任务 → 整理输出最终回复`) that swaps seamlessly to the real task outline the instant `todo_write` arrives.
+
 ## 2.0.0 - 2026-12-11
 
 - **Smart Step Summarization & Executive Overview**: strips noisy prefixes (`1.`, `Step 1:`), cleanly separates headline + execution detail (`：`/`:`/`—`/parenthetical/multi-clause), detects semantic phase tags (`排查分析`/`方案规划`/`开发实现`/`测试验证`/`整理交付`), and generates a clear 1-sentence executive summary for every session state.

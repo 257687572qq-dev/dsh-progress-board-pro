@@ -1,8 +1,8 @@
 {
   "name": "dsh-progress-board-pro",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
-  "description": "Live work progress workbench for DeepSeek Harness (DSH): smart step summarization, single-step adaptive mode for simple tasks, full right-sidebar console with KPI/ETA/inspector/filters/history, and optional host progress guard.",
+  "description": "Live task outline & progress workbench for DeepSeek Harness (DSH): turn-start short-sentence outline policy, simple-task clear steps, automatic action-log grouping, full right-sidebar console, and safe host progress guard.",
   "license": "MIT",
   "author": "Miles (https://github.com/257687572qq-dev)",
   "repository": {
