@@ -1,44 +1,9 @@
-/**
- * Host half of `dsh-progress-board-pro` (v3.1.0).
- *
- * Zero external runtime dependencies — uses only DSH native Cordis seams and
- * optional Node.js built-ins (`node:fs`, `node:os`, `node:path`) for persisted
- * settings overrides.
- *
- * Capabilities:
- * 1. Turn-Start Outline Policy (`systemPrompt.section`):
- *    Injects a concise, outcome-oriented `todo_write` planning discipline into
- *    the system prompt before step 1 of every turn (complex and simple tasks).
- *    Reads live hot-updated config and yields silently when `todo_write` is off.
- *
- * 2. Missing-Outline Rescue & Stale-Sync Nudge (`tools/post-execute`):
- *    - If a turn runs `rescueCallThreshold`+ work tools without calling
- *      `todo_write`, injects one concise notice asking for a 2-4 item outline.
- *    - If an incomplete outline hasn't been updated after `stepThreshold` steps
- *      or `callThreshold` work calls, injects one compact sync reminder.
- *
- * 3. Safe Turn-End Completion (`agent/turn-stopping`):
- *    Finalizes leftover `in_progress` / `pending` items on normal turn end
- *    (skipping aborted turns, interrupted replies, queued steering, human-wait
- *    tools, or untouched plans).
- *
- * 4. Live Settings HTTP Plane (`/progress-board/config`):
- *    Powers the native Settings → 工作进度 page so users can toggle Host
- *    policies & thresholds with immediate effect (no DSH restart required).
- *
- * 5. Read-Only `progressAnchor` Dual-Plane Export (Service + HTTP):
- *    Exposes a versioned (`ANCHOR_VERSION = 1`), read-only progress snapshot
- *    (`ctx.provide('progressAnchor', ...)` + `GET /progress-board/anchor`) for
- *    context-compaction and ecosystem plugins (MIT pattern inspired by
- *    `drscrewdriver/dsh-progress-union`).
- */
-
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
+// DSH host entry. Observes native plans and never writes completion events.
+import { createConfigStore } from './src/host/config.js'
+export { DEFAULT_CONFIG, normalizeConfig } from './src/host/config.js'
 
 export const name = 'progress-board'
-export const HOST_VERSION = '3.1.0'
+export const HOST_VERSION = '4.0.0-rc.3'
 export const ANCHOR_VERSION = 1
 
 export const ROUTES = Object.freeze({
@@ -52,28 +17,13 @@ const INTERACTIVE_STOP_TOOLS = new Set(['ask_user_question', 'exit_plan_mode'])
 const SUBAGENT_TOOLS = new Set(['subagent', 'subagent_fork', 'subagent_claude_code', 'invoke_subagent', 'task'])
 const FLAGGED_MARKER = /^(?:[\s]*[⚠✗❌]|\[(?:blocked|failed|error)\]|(?:阻塞|失败|异常)\s*[:：])/iu
 
-export const DEFAULT_CONFIG = Object.freeze({
-  outlinePolicy: true,
-  guardEnabled: true,
-  rescueMissingOutline: true,
-  rescueCallThreshold: 2,
-  stepThreshold: 2,
-  callThreshold: 4,
-  autoCompleteOnTurnEnd: true,
-})
-
 /**
  * Concise, high-compliance system prompt section injected via DSH's native
  * `systemPrompt.section` API before step 1 of every turn.
  */
 export const OUTLINE_POLICY = [
-  '【工作进度大纲规范】',
-  '凡需要执行具体任务（含简单排查、修改、分析或带步骤的解答，纯寒暄闲聊除外），动工前第 1 步优先或并行调用 `todo_write` 给出清晰的任务规划大纲：',
-  '1. 只写「任务目标与里程碑大纲」，严禁写底层工具动作流水（禁止出现「读取/编辑/注入/采集/探测/运行命令/并行 A」等碎片词）。',
-  '2. 每条用 6–16 字简洁短句表达清晰阶段，例：「核查目标配置现状」「重构侧边栏大纲视图」「运行测试并确认生效」。',
-  '3. 简单任务给 2–3 条精简短句大纲（如「核查目标现状」「完成修改并验证」）；复杂任务给 3–6 条核心阶段。',
-  '4. 每推进或完成一个阶段，立刻调用 `todo_write` 更新状态（已完成标 `completed`，当前项标 `in_progress`），最终回复前全部标 `completed`。',
-  '5. 不要在回复正文中复述本规范或额外输出「阶段 k/N」模板文字，进度统一由 `todo_write` 呈现。',
+  '执行多步任务前，用 `todo_write` 规划 2–6 个可验证的里程碑，每项用 6–16 字描述目标，不列工具操作。闲聊和直接回答无需建计划。',
+  '阶段变化时同步状态。当前项用 in_progress，仅确认完成的项用 completed。受阻项保留未完成状态并以「阻塞：」注明原因。无需在正文重复大纲。',
 ].join('\n')
 
 function deepFreeze(value) {
@@ -83,100 +33,8 @@ function deepFreeze(value) {
   return value
 }
 
-function positiveInteger(value, fallback, max = 100) {
-  const num = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
-  return Number.isInteger(num) && num >= 1 && num <= max ? num : fallback
-}
-
-function boolOr(value, fallback) {
-  return typeof value === 'boolean' ? value : fallback
-}
-
-export function normalizeConfig(raw = {}, base = DEFAULT_CONFIG) {
-  const src = raw && typeof raw === 'object' ? raw : {}
-  const ref = base && typeof base === 'object' ? base : DEFAULT_CONFIG
-  return {
-    outlinePolicy: boolOr(src.outlinePolicy, boolOr(ref.outlinePolicy, DEFAULT_CONFIG.outlinePolicy)),
-    guardEnabled: boolOr(src.guardEnabled, boolOr(ref.guardEnabled, DEFAULT_CONFIG.guardEnabled)),
-    rescueMissingOutline: boolOr(src.rescueMissingOutline, boolOr(ref.rescueMissingOutline, DEFAULT_CONFIG.rescueMissingOutline)),
-    rescueCallThreshold: positiveInteger(src.rescueCallThreshold, positiveInteger(ref.rescueCallThreshold, DEFAULT_CONFIG.rescueCallThreshold), 20),
-    stepThreshold: positiveInteger(src.stepThreshold, positiveInteger(ref.stepThreshold, DEFAULT_CONFIG.stepThreshold), 50),
-    callThreshold: positiveInteger(src.callThreshold, positiveInteger(ref.callThreshold, DEFAULT_CONFIG.callThreshold), 100),
-    autoCompleteOnTurnEnd: boolOr(src.autoCompleteOnTurnEnd, boolOr(ref.autoCompleteOnTurnEnd, DEFAULT_CONFIG.autoCompleteOnTurnEnd)),
-  }
-}
-
-function resolveSettingsPath(rawConfig) {
-  if (rawConfig && typeof rawConfig.settingsFile === 'string' && rawConfig.settingsFile.trim()) {
-    return rawConfig.settingsFile.trim()
-  }
-  if (rawConfig?.persistConfig === false || process.env.DSH_PROGRESS_BOARD_NO_DISK === '1') {
-    return null
-  }
-  const dshHome = process.env.DSH_HOME && process.env.DSH_HOME.trim()
-    ? process.env.DSH_HOME.trim()
-    : path.join(os.homedir(), '.dsh')
-  return path.join(dshHome, 'progress-board-settings.json')
-}
-
-function createConfigStore(rawConfig = {}, allowDisk = true) {
-  const baseDefaults = normalizeConfig(rawConfig, DEFAULT_CONFIG)
-  const filePath = allowDisk ? resolveSettingsPath(rawConfig) : null
-  let current = { ...baseDefaults }
-
-  if (filePath) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-        current = normalizeConfig(parsed, baseDefaults)
-      }
-    } catch {
-      // Ignore corrupt or unreadable user settings file; fall back to defaults.
-    }
-  }
-
-  function persist(next) {
-    if (!filePath) return false
-    try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true })
-      fs.writeFileSync(filePath, JSON.stringify(next, null, 2) + '\n', 'utf8')
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  return {
-    get() {
-      return current
-    },
-    defaults() {
-      return { ...baseDefaults }
-    },
-    writable() {
-      return true
-    },
-    update(patch) {
-      current = normalizeConfig(patch, current)
-      persist(current)
-      return { ...current }
-    },
-    reset() {
-      current = { ...baseDefaults }
-      if (filePath) {
-        try {
-          if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
-        } catch {
-          persist(current)
-        }
-      }
-      return { ...current }
-    },
-  }
-}
-
 function hasIncompleteTodos(todos) {
-  return Array.isArray(todos) && todos.some(item => item !== null && item.status !== 'completed')
+  return Array.isArray(todos) && todos.some(item => item && item.status !== 'completed')
 }
 
 function createNoticeMessage(kind, text, summary) {
@@ -222,39 +80,6 @@ function formatReminderSummary(todos) {
     : `${done}/${todos.length} 已完成 · ${active.content}`
 }
 
-function parseToolArgs(raw) {
-  if (!raw) return null
-  if (typeof raw === 'object') return raw
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw)
-      return parsed && typeof parsed === 'object' ? parsed : null
-    } catch {
-      return null
-    }
-  }
-  return null
-}
-
-function extractSubagentTitle(args, fallbackName) {
-  const candidates = [
-    args?.Role,
-    args?.role,
-    args?.description,
-    args?.title,
-    args?.task,
-    args?.Prompt,
-    args?.prompt,
-  ]
-  for (const cand of candidates) {
-    if (typeof cand === 'string' && cand.trim()) {
-      const clean = cand.trim().replace(/\s+/g, ' ')
-      return clean.length > 36 ? `${clean.slice(0, 35)}…` : clean
-    }
-  }
-  return fallbackName || '子代理任务'
-}
-
 function createEmptyState() {
   return {
     lastSeq: -1,
@@ -266,7 +91,6 @@ function createEmptyState() {
     stepsInTurn: 0,
     lastTodos: null,
     workToolsBeforeTodo: 0,
-    workToolsAfterFirstTodo: 0,
     stepsSinceTodoWrite: 0,
     callsSinceTodoWrite: 0,
     expectedToolCallsInStep: 0,
@@ -275,20 +99,19 @@ function createEmptyState() {
     currentStepReminded: false,
     outlineRescuedTurn: null,
     lastStepHadInteractiveStop: false,
-    lastAssistantInterrupted: false,
     subagents: new Map(),
   }
 }
 
 function resetForTurn(state, turn, atMs = Date.now()) {
   state.openTurn = turn
+  state.outlineRescuedTurn = null
   state.openStep = null
   state.turnStartedAt = atMs
   state.updatedAt = atMs
   state.stepsInTurn = 0
   state.lastTodos = null
   state.workToolsBeforeTodo = 0
-  state.workToolsAfterFirstTodo = 0
   state.stepsSinceTodoWrite = 0
   state.callsSinceTodoWrite = 0
   state.expectedToolCallsInStep = 0
@@ -296,7 +119,6 @@ function resetForTurn(state, turn, atMs = Date.now()) {
   state.currentStepHasTodoWrite = false
   state.currentStepReminded = false
   state.lastStepHadInteractiveStop = false
-  state.lastAssistantInterrupted = false
   state.subagents = new Map()
 }
 
@@ -341,10 +163,9 @@ function advanceState(state, event) {
       state.updatedAt = atMs
       break
     case 'assistant/message': {
-      state.lastAssistantInterrupted = event.data?.interrupted === true
       state.updatedAt = atMs
       const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
-      const toolCalls = content.filter(block => block !== null && block.type === 'tool-call')
+      const toolCalls = content.filter(block => block && block.type === 'tool-call')
       state.expectedToolCallsInStep = toolCalls.length
       state.seenPostExecuteInStep = 0
       if (toolCalls.length > 0) {
@@ -381,7 +202,6 @@ function advanceState(state, event) {
         if (state.lastTodos === null) {
           state.workToolsBeforeTodo += 1
         } else {
-          state.workToolsAfterFirstTodo += 1
           if (!state.currentStepHasTodoWrite && hasIncompleteTodos(state.lastTodos)) {
             state.callsSinceTodoWrite += 1
           }
@@ -391,11 +211,9 @@ function advanceState(state, event) {
         }
         if (SUBAGENT_TOOLS.has(toolName)) {
           const callId = String(event.data?.callId || `sa-${state.subagents.size + 1}`)
-          const args = parseToolArgs(event.data?.arguments ?? event.data?.input)
           state.subagents.set(callId, {
             callId,
             name: toolName,
-            title: extractSubagentTitle(args, toolName),
             status: 'running',
             startedAt: atMs,
             endedAt: null,
@@ -511,11 +329,13 @@ export function buildProgressAnchor(sessionId, state, todos, nowMs = Date.now())
   const percent = total > 0 ? Math.round((done / total) * 100) : 0
   const startedAt = Number(state?.turnStartedAt || 0)
   const updatedAt = Number(state?.updatedAt || 0)
-  const elapsedSec = startedAt > 0 && nowMs >= startedAt ? Math.round((nowMs - startedAt) / 1000) : 0
+  const stopped = state?.openTurn === null
+  const end = stopped && updatedAt > 0 ? Math.min(updatedAt, nowMs) : nowMs
+  const elapsedSec = startedAt > 0 ? Math.max(0, Math.round((end - startedAt) / 1000)) : 0
   const remaining = Math.max(0, total - done)
   let etaMin = 0
   let etaBasis = 'none'
-  if (total > 0 && done > 0 && remaining > 0 && elapsedSec >= 4) {
+  if (!stopped && !blocked && doing > 0 && done > 0 && remaining > 0 && elapsedSec >= 4) {
     const secPerStep = elapsedSec / done
     etaMin = Math.round(((secPerStep * remaining) / 60) * 10) / 10
     etaBasis = 'todo'
@@ -738,7 +558,7 @@ function attachWebRoutes(ctx, configStore, anchorApi) {
               version: HOST_VERSION,
               config: configStore.get(),
               defaults: configStore.defaults(),
-              writable: configStore.writable(),
+              writable: true, persistent: configStore.persistent,
             })
             return
           }
@@ -748,7 +568,7 @@ function attachWebRoutes(ctx, configStore, anchorApi) {
               const next = body && body.reset === true
                 ? configStore.reset()
                 : configStore.update(body && typeof body.patch === 'object' ? body.patch : body)
-              sendJson(res, 200, { ok: true, config: next })
+              sendJson(res, 200, { ok: true, config: next, persistent: configStore.persistent })
             } catch (error) {
               sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
             }
@@ -792,7 +612,7 @@ function attachProgressGuard(scope, configStore, sessionRegistry) {
       states.set(session, state)
     }
     const sid = sessionIdOf(session)
-    if (sid) sessionRegistry.set(sid, { session, state, scope })
+    if (sid && sessionRegistry.get(sid)?.session !== session) sessionRegistry.set(sid, { session, state, scope })
     return state
   }
 
@@ -820,7 +640,7 @@ function attachProgressGuard(scope, configStore, sessionRegistry) {
   scope.on('session/disposed', session => {
     states.delete(session)
     const sid = sessionIdOf(session)
-    if (sid) sessionRegistry.delete(sid)
+    if (sid && sessionRegistry.get(sid)?.session === session) sessionRegistry.delete(sid)
   })
   scope.on('session/event', (session, event) => {
     advanceState(stateFor(session), event)
@@ -832,12 +652,14 @@ function attachProgressGuard(scope, configStore, sessionRegistry) {
     if (!cfg.guardEnabled) return downstream
     const agent = exec?.agent
     if (!agent || !agent.session) return downstream
-    if (exec.parent !== undefined) return downstream
+    if (exec.parent !== undefined || agent.signal?.aborted) return downstream
     if (!hasTodoTool(agent)) return downstream
 
     const session = agent.session
     const state = stateFor(session)
+    if (state.openTurn === null) return downstream
     state.seenPostExecuteInStep += 1
+    if (downstream?.kind === 'block') return downstream
 
     if (exec.name === 'todo_write' || state.currentStepHasTodoWrite) return downstream
     if (state.currentStepReminded || state.lastStepHadInteractiveStop) return downstream
@@ -855,13 +677,6 @@ function attachProgressGuard(scope, configStore, sessionRegistry) {
         state.outlineRescuedTurn = state.openTurn
         state.currentStepReminded = true
         const notice = createNoticeMessage(OUTLINE_RESCUE_KIND, formatOutlineRescueText(), '补全任务大纲')
-        if (downstream && downstream.kind === 'block') {
-          return {
-            kind: 'block',
-            feedback: downstream.feedback,
-            additionalContexts: prependContext(notice, downstream.additionalContexts),
-          }
-        }
         return {
           ...(downstream || {}),
           additionalContexts: prependContext(notice, downstream?.additionalContexts),
@@ -889,46 +704,12 @@ function attachProgressGuard(scope, configStore, sessionRegistry) {
       formatReminderSummary(todos),
     )
 
-    if (downstream && downstream.kind === 'block') {
-      return {
-        kind: 'block',
-        feedback: downstream.feedback,
-        additionalContexts: prependContext(reminder, downstream.additionalContexts),
-      }
-    }
     return {
       ...(downstream || {}),
       additionalContexts: prependContext(reminder, downstream?.additionalContexts),
     }
   })
 
-  scope.on('agent/turn-stopping', ({ agent, turn, signal } = {}) => {
-    const cfg = configStore.get()
-    if (!cfg.guardEnabled || !cfg.autoCompleteOnTurnEnd || signal?.aborted) return
-    if (Array.isArray(agent?.inbox?.nextStep) && agent.inbox.nextStep.length > 0) return
-    const session = agent?.session
-    if (!session) return
-    const state = stateFor(session)
-    if (state.openTurn !== turn || state.openStep !== null) return
-    if (state.lastAssistantInterrupted || state.lastStepHadInteractiveStop) return
-
-    const todos = currentTodos(session, state)
-    if (!hasIncompleteTodos(todos)) return
-    const completedAny = todos.some(item => item && item.status === 'completed')
-    if (state.workToolsAfterFirstTodo <= 0 && !completedAny) return
-
-    const completedTodos = todos.map(item => ({
-      content: String(item.content).trim(),
-      status: 'completed',
-    }))
-    try {
-      session.append('todo/write', { todos: completedTodos })
-    } catch (error) {
-      scope.logger?.warn?.(
-        `progress-board guard: could not finalize todos at turn end: ${error instanceof Error ? error.message : String(error)}`,
-      )
-    }
-  })
 }
 
 export function apply(ctx, rawConfig = {}) {

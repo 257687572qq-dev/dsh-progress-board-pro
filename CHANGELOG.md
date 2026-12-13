@@ -3,6 +3,19 @@
 All notable changes to this plugin are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 4.0.0-rc.3 - 2026-12-13
+
+- Added per-turn file outcomes, recognized test summaries, timeout and failure indications, and a warning for edits after a test run.
+- Added editable goal import on request, a handoff preview and suggested next action. Markdown and JSON exports include derived evidence.
+- A completed checklist with outstanding execution warnings no longer triggers a clean completion cue.
+
+## 4.0.0-rc.2 - 2026-12-13
+
+- Local release candidate. The completed view now has a single result heading, a compact list and contextual actions. Filters, sound and JSON are available on demand.
+- Breaking change. Removed automatic completion and synthetic three-step progress. Legacy autoCompleteOnTurnEnd is ignored. Choose Observe only to disable plugin prompts and reminders.
+- Added blocker navigation, handoff copying, a six-change in-memory trail, explicit data sources, and confidence checks on UI estimates.
+- Separated client sources and Host configuration. Added deterministic builds, atomic settings updates and browser regressions.
+
 ## 3.1.0 - 2026-12-13
 
 - **Native Live Settings Page (`settings.section` + `/progress-board/config`)**: adds an in-app **Settings → 工作进度** page for instant client toggles (composer dock visibility, previous-round retention, auto-grouping, subagent strip, sound cues with preview button) and live hot-reloaded Host policy/threshold controls (takes effect on the very next turn/step with zero DSH restart and zero external dependencies).

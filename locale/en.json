@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Work progress board",
-    "description": "DSH task outline & progress workbench (v3.1): turn-start systemPrompt.section short-sentence outline policy, native live Settings page (no restart), zero-dep Web Audio completion cues, collapsible subagent collaboration strip, read-only progressAnchor export for compaction plugins, plus full right-sidebar workbench.",
+    "description": "Follow native DSH steps, review blockers and copy a handoff. Includes observe-only mode, local history and JSON export.",
     "detail": "docs/DETAIL.md"
   }
 }

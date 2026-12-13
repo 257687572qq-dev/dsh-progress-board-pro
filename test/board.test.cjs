@@ -5,13 +5,13 @@
  * 1. Client acceptance & unit tests: registration, error boundary + retry,
  *    short-sentence outline distiller (action-chatter prefix stripping),
  *    automatic outline-phase grouping for action-heavy plans, clean simple-task
- *    micro-outline (never echoes raw user prompt), redesigned right-sidebar
+ *    waiting state (never echoes raw user prompt), redesigned right-sidebar
  *    workbench, filters, inspector, parallel/blocked/interrupted states,
  *    chat multi-round history recovery, JSON export, keyboard navigation,
  *    and anti-flicker dynamic stability.
  * 2. Host engine tests (`index.js`): turn-start `systemPrompt.section` outline
  *    policy injection (with Timeline yield), missing-outline rescue nudge,
- *    mid-turn stale sync reminder, and safe turn-end auto-completion.
+ *    mid-turn stale sync reminder, and read-only turn end.
  *
  *   node test/board.test.cjs
  */
@@ -214,6 +214,9 @@ check('normalizes status aliases safely',
 
 // --- board states ---------------------------------------------------------
 console.log('board')
+const compactDock = render(entry.children[0].type, entry.children[0].props)
+check('first launch starts compact and shows current task', find(compactDock, 'pb-steps') === null && texts(compactDock).join('').includes(TASK))
+find(compactDock, 'pb-toggle').props.onClick()
 const board = render(entry.children[0].type, entry.children[0].props)
 const rowTexts = texts(find(board, 'pb-steps'))
 check('plan rows are rendered', rowTexts.length === 9, rowTexts.length)
@@ -232,7 +235,7 @@ const allDoneDock = render(entry.children[0].type, {
 })
 check('all-done dock reports completion instead of idle', texts(find(allDoneDock, 'pb-note-body')).join('').includes('全部 3 项任务已完成'), texts(find(allDoneDock, 'pb-note-body')))
 
-const reopened = render(entry.children[0].type, { ...entry.children[0].props, useProjection: () => null })
+const reopened = render(entry.children[0].type, { ...entry.children[0].props, useProjection: () => null, useSession: f => f({running:false}) })
 check('outline is recovered from the conversation', texts(find(reopened, 'pb-steps')).length === 9, texts(find(reopened, 'pb-steps')).length)
 check('recovered outline is marked as previous', find(reopened, 'pb-stale') !== null)
 
@@ -290,11 +293,18 @@ const panelBody = render(panelElement.type, panelElement.props)
 const panelTexts = texts(panelBody)
 check('panel lists every task', panelTexts.includes('定位 20 分钟延迟') && panelTexts.includes(TASK) && panelTexts.includes('复测并交付'), panelTexts)
 check('panel labels every status', panelTexts.some((value) => value.includes('已完成')) && panelTexts.some((value) => value.includes('进行中')))
-check('panel renders executive summary card', find(panelBody, 'pb-wp-exec-headline') !== null)
-check('panel renders 3-state KPI strip', findAll(panelBody, n => n.props.className === 'pb-wp-kpi').length === 3)
-check('panel renders focus & context relay (Done -> Now -> Next)',
-  find(panelBody, 'pb-wp-focus') !== null && findAll(panelBody, n => n.props.className === 'pb-wp-relay-item').length === 2)
-check('panel renders status filter pills for 3+ tasks', findAll(panelBody, n => n.props.className === 'pb-wp-filter').length === 4)
+check('compact header shows one progress count', texts(find(panelBody,'pb-wp-title')).includes('已完成 1 / 3 项'))
+check('no duplicate metrics card', !find(panelBody,'pb-wp-sum') && !find(panelBody,'pb-wp-kpi'))
+const buttonFor = (node, name) => findAll(node, el => el.type === 'button' && el.props['aria-label'] === name)[0]
+buttonFor(panelBody,'筛选步骤').props.onClick()
+const withFilters = render(panelElement.type, panelElement.props, true)
+check('filters open on demand', findAll(withFilters, n=>n.props.className==='pb-wp-filter').length===4)
+mod.writeClientPrefs({focusOnly:true})
+const focusPanel = render(panelElement.type, panelElement.props)
+check('focus preserves done, current and next without a duplicate list',
+  find(focusPanel, 'pb-wp-focus') !== null && findAll(focusPanel, n => n.props.className === 'pb-wp-relay-item').length === 2 && !find(focusPanel,'pb-wp-list'))
+mod.writeClientPrefs({focusOnly:false})
+render(panelElement.type, panelElement.props)
 
 const activeRow = findAll(panelBody, n => n.props['aria-current'] === 'step' || n.props['data-active'] === 'true')[0] || null
 check('panel marks the active task', activeRow !== null)
@@ -317,13 +327,15 @@ check('action-heavy plan auto-groups into outline phase cards', find(heavyPanel,
 // JSON snapshot export
 let jsonCopied = null
 globalThis.navigator = { clipboard: { writeText(value) { jsonCopied = value; return Promise.resolve() } } }
-const jsonBtn = findAll(panelBody, n => n.type === 'button' && n.props['aria-label'] === '复制 JSON 快照')[0]
+const beforeMenu = render(panelElement.type, panelElement.props)
+buttonFor(beforeMenu,'更多操作').props.onClick()
+const jsonBtn = findAll(render(panelElement.type, panelElement.props,true), n => n.type === 'button' && n.props['aria-label'] === '复制 JSON 快照')[0]
 check('panel provides JSON snapshot export button', jsonBtn !== null && jsonBtn !== undefined)
 if (jsonBtn) jsonBtn.props.onClick()
-check('JSON snapshot is valid structured JSON (v3.1.0)', (() => {
+check('JSON snapshot is valid structured JSON', (() => {
   try {
     const obj = JSON.parse(jsonCopied)
-    return obj && obj.version === '3.1.0' && obj.metrics && obj.metrics.total === 3 && obj.steps.length === 3
+    return obj && obj.version === require('../package.json').version && obj.metrics && obj.metrics.total === 3 && obj.steps.length === 3
   } catch { return false }
 })())
 
@@ -342,7 +354,7 @@ const parallelPanel = render(panelElement.type, {
 check('highlights all parallel active steps',
   findAll(parallelPanel, n => n.props.className === 'pb-row pb-wp-step' && n.props['data-active'] === 'true').length === 2)
 check('flags blocked step with attention pill', find(parallelPanel, 'pb-wp-flag-pill') !== null)
-check('focus card announces parallel active count', texts(find(parallelPanel, 'pb-wp-focus')).join(' ').includes('并行执行 · 2 项任务进行中'))
+check('focus card announces parallel active count', texts(find(parallelPanel, 'pb-wp-subline')).join(' ').includes('并行执行 · 2 项任务进行中'))
 
 const interruptedPanel = render(panelElement.type, {
   ...panelElement.props,
@@ -371,8 +383,8 @@ const simpleZeroTodoPanel = render(panelElement.type, {
   }),
 })
 const microTexts = texts(simpleZeroTodoPanel)
-check('simple zero-todo running task shows clean 3-step micro-outline (never empty)',
-  find(simpleZeroTodoPanel, 'pb-wp-empty') === null && microTexts.includes('理解任务目标') && microTexts.includes('分析并处理当前任务'))
+check('no fabricated counts when no projection arrives',
+  microTexts.includes('正在处理，尚无任务清单') && !find(simpleZeroTodoPanel, 'pb-wp-sum') && !find(simpleZeroTodoPanel, 'pb-handoff'))
 check('never echoes raw user prompt as task title', !microTexts.some(v => v.includes(rawUserPrompt)))
 
 const explicitSinglePanel = render(panelElement.type, {
@@ -400,8 +412,8 @@ const newSimpleAfterOld = render(panelElement.type, {
   useSession: s => s({ running: true }),
   useChat: s => s(afterOldRoundChat),
 })
-check('new simple turn after old plan shows fresh micro-outline instead of stale old plan',
-  newSimpleAfterOld.props['data-stale'] === 'false' && texts(newSimpleAfterOld).includes('分析并处理当前任务'))
+check('new turn does not report old plan as live',
+  newSimpleAfterOld.props['data-stale'] === 'false' && newSimpleAfterOld.props['data-source'] === 'waiting')
 
 // --- dynamic stability ----------------------------------------------------
 console.log('dynamic stability')
@@ -504,6 +516,10 @@ const finished = render(panelElement.type, { ...panelElement.props, useProjectio
 const doneBadge = find(finished, 'pb-wp-badge')
 check('finished round pops the badge once', doneBadge !== null && doneBadge.props.key === 'done' && doneBadge.props['data-tone'] === 'done', doneBadge && doneBadge.props)
 
+const allDone = render(panelElement.type,{...base,useProjection:()=>plan.map(item=>({...item,status:'completed'}))})
+check('complete state shows a single result with no progress chart, zero-count filters or focus prompt',
+  texts(find(allDone,'pb-wp-title')).includes('已完成 3 项任务') && !find(allDone,'pb-wp-track') &&
+  !find(allDone,'pb-wp-filters') && !find(allDone,'pb-wp-focus') && !texts(allDone).includes('聚焦'))
 // --- history view ---------------------------------------------------------
 console.log('history view')
 const tx = (key, fallback, vars) => {
@@ -612,8 +628,7 @@ check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') 
   emit('session/event', fakeSession, { seq: 19, type: 'step/end', data: { step: 2 } })
 
   emit('agent/turn-stopping', { agent: { session: fakeSession, inbox: { nextStep: [] } }, turn: 2, signal: { aborted: false } })
-  check('completes stranded tasks on normal turn end', appended.length === 1 && appended[0].data.todos.every(t => t.status === 'completed'), appended)
-
+  check('preserves unfinished tasks even with the legacy auto-complete setting', appended.length === 0 && projectedTodos[1].status === 'pending')
   appended.length = 0
   emit('session/event', fakeSession, { seq: 20, type: 'turn/start', data: { turn: 3 } })
   projectedTodos = [{ content: '被中止的任务', status: 'in_progress' }]
@@ -656,6 +671,33 @@ check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') 
   check('playCue schedules 2 notes for interrupted chime', mod.playCue('interrupted') === true && playedFreqs.length === 2)
   playedFreqs.length = 0
   check('playCue schedules 2 notes for blocked chime', mod.playCue('blocked') === true && playedFreqs.length === 2)
+  // Render repeated frames on the same hook slots, not just the audio helper.
+  mod.writeClientPrefs({soundEnabled:true})
+  playedFreqs.length = 0
+  const cueFrame = (todos, running, keep = true, sid = 'cue') => render(panelElement.type, {
+    ...base, sessionId:sid, useProjection:()=>todos, useChat:f=>f(noChat), useSession:f=>f({running}),
+  }, keep)
+  const blocked = [{content:'阻塞：需要测试数据',status:'pending'}]
+  const ready = [{content:'完成检查',status:'completed'}]
+  cueFrame(blocked,false,false)
+  check('reopening a stopped blocked plan stays silent', playedFreqs.length === 0)
+  cueFrame(plan,true)
+  cueFrame(blocked,true)
+  cueFrame(blocked,true)
+  check('blocking transition sounds once', playedFreqs.length === 2)
+  cueFrame(blocked,false)
+  check('stopping with pending items cues an incomplete turn', playedFreqs.length === 4)
+  cueFrame(plan,true)
+  cueFrame(ready,true)
+  cueFrame(ready,false)
+  cueFrame(ready,false)
+  check('one completion cue even when todos settle before turn end', playedFreqs.length === 7)
+  cueFrame(ready,true)
+  cueFrame(ready,false,true,'other')
+  check('switching sessions does not chime', playedFreqs.length === 7)
+  const swapped = cueFrame(null,false,true,'fresh')
+  check('session switch cannot leak a previous plan on the first render', swapped.props['data-source'] === 'empty' && !texts(swapped).includes('完成检查'))
+  mod.writeClientPrefs({soundEnabled:false})
   delete mockWindow.AudioContext
   check('playCue fails silently when Web Audio is unavailable', mod.playCue('completed') === false)
 
@@ -694,6 +736,80 @@ check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') 
   })
   check('hides subagent strip cleanly when subagentsEnabled is false', find(subHiddenPanel, 'pb-wp-subbox') === null)
   mod.writeClientPrefs({ subagentsEnabled: true })
+
+  const flagged = cueFrame(blocked,true,false)
+  let handoff
+  globalThis.navigator = { clipboard:{writeText:async text=>{ handoff=text }} }
+  await find(flagged,'pb-wp-btn pb-handoff').props.onClick()
+  check('handoff includes blockers and preserves unchecked status', handoff.includes('需要测试数据') && handoff.includes('[ ]') && !handoff.includes('[x]'))
+  const cached = cueFrame(null,true)
+  check('null projection indicates buffering', cached.props['data-source'] === 'buffered')
+  const stopped = cueFrame(null,false)
+  check('projection loss during stop keeps incomplete snapshot', stopped.props['data-state'] === 'paused' && stopped.props['data-source'] === 'snapshot')
+  const nextTurn = cueFrame(null,true)
+  check('new running turn clears snapshot even without chat', nextTurn.props['data-source'] === 'waiting' && !texts(nextTurn).join('').includes('测试数据'))
+  const smooth = cueFrame(null,false)
+  check('no automatic completion after a turn without todos', smooth.props['data-state'] !== 'done')
+  const noId = render(panelElement.type,{ ...base, sessionId:undefined })
+  check('anonymous clients never persist to a shared blank key', noId && !localStorage.getItem('dsh.progress-board.plan.'))
+  const hidden = mod.selectChatSignal({nodes:new Map([[1,{kind:'tool-call',data:{root:{name:'subagent',argsRaw:'{"Prompt":"private content"}'}}}]])})
+  check('subagent prompt never becomes task title', !hidden.includes('private content'))
+  const failedWrite = mod.selectChatSignal({nodes:new Map([[1,{kind:'tool-call',data:{root:{name:'todo_write',isError:true,argsRaw:JSON.stringify({todos:plan})}}}]])})
+  check('failed todo writes do not become chat history', !failedWrite.includes(TASK))
+  const resultNode = (seq, name, args, text='', isError=false) => ({
+    kind:'tool-call',anchorSeq:seq,data:{root:{
+      name,kind:'tool-result',callId:'r'+seq,seq,isError,call:{argsRaw:JSON.stringify(args)},
+      content:[{type:'text',text}],
+    }},
+  })
+  const edit = (seq, command, path, failed=false) => resultNode(seq,'str_replace_editor',{command,path,file_text:'PRIVATE BODY'},'',failed)
+  const run = (seq,command,text) => resultNode(seq,'bash',{command},text)
+  const boundary = {kind:'user',anchorSeq:2,data:{text:'PRIVATE REQUEST'}}
+  const facts = nodes => JSON.parse(mod.selectChatSignal({nodes:{values:()=>nodes}})).evidence
+  const ops = [edit(1,'create','old.js'),boundary,edit(3,'create','./new.js'),edit(4,'insert','new.js'),
+    edit(5,'view','read.js'),edit(6,'str_replace','edit.js'),edit(7,'create','bad.js',true)]
+  const outcomes = facts(ops)
+  check('files scoped to turn and distinct successful writes',outcomes.count===2 && outcomes.files[0].created && outcomes.files[1].path==='edit.js')
+  check('failed writes counted separately',outcomes.failures===1 && outcomes.streak===1)
+  check('no boundary means no inferred outcome',facts(ops.slice(2))===null)
+  check('ignores arbitrary output with pass-like text',facts([boundary,run(3,'echo msg','Tests: 98 passed')])===null)
+  const failRun=run(8,'npm test','PRIVATE LOG\nTests: 1 failed, 17 passed, 18 total\n[exit code: 1]')
+  const passRun=run(9,'node --test','# pass 18\n# fail 0')
+  const failedOut=facts([...ops,failRun])
+  check('recognizes test count and nonzero exit',failedOut.tests.failed===1 && failedOut.tests.passed===17 && failedOut.tests.abnormal)
+  const reran=facts([passRun,...ops,failRun])
+  check('latest rerun supersedes prior failure even out of order',reran.tests.passed===18 && !reran.tests.abnormal && !reran.streak)
+  check('edits after test require verification',facts([...ops,passRun,edit(10,'insert','new.js')]).afterTests)
+  check('pytest summary parsed',facts([boundary,run(4,'python -m pytest','=== 2 failed, 8 passed in 0.42s ===')]).tests.failed===2)
+  const errors=facts([boundary,...[3,4,5].map(i=>run(i,'build','[timed out after 8000ms]'))])
+  check('consecutive failures and timeout count',errors.streak===3 && errors.timeouts===3)
+  const frameWithResults = render(panelElement.type,{...base,sessionId:'evidence',
+    useProjection:()=>ready, useSession:f=>f({running:false}),
+    useChat:f=>f({nodes:{values:()=>[...ops,failRun]}})})
+  check('all checked with failed tests is not a clean success',frameWithResults.props['data-state']==='paused')
+  await find(frameWithResults,'pb-wp-btn pb-handoff').props.onClick()
+  check('handoff includes files and failures without logs, commands or body',handoff.includes('new.js') && handoff.includes('失败 1') && !/PRIVATE|npm test|old.js|bad.js/.test(handoff))
+  const origTime = Date.now
+  try {
+    let time = 100000
+    Date.now = () => time
+    const stages = n => Array.from({length:5},(_,i)=>({content:'阶段'+i,status:i<n?'completed':i===n?'in_progress':'pending'}))
+    cueFrame(stages(1),true,false,'clock')
+    time += 5000
+    const early = cueFrame(stages(2),true,true,'clock')
+    check('live changes distinguish step completion', texts(early).join('').includes('已完成 · 阶段1'))
+    check('one observed completion does not justify ETA', !find(early,'pb-wp-eta'))
+    time += 5000
+    const enough = cueFrame(stages(3),true,true,'clock')
+    check('two observed completions yield ETA', Boolean(find(enough,'pb-wp-eta')))
+    time += 95000
+    const quietFrame = cueFrame(stages(3),true,true,'clock')
+    check('stale plan warns without claiming a failure', texts(quietFrame).some(text=>text.includes('未更新')) && !find(quietFrame,'pb-wp-eta'))
+    const reopenedFrame = cueFrame(stages(2),true,true,'clock')
+    check('reopened task is called out and ETA resets', texts(reopenedFrame).join('').includes('重新打开') && !find(reopenedFrame,'pb-wp-eta'))
+    const unrelated = cueFrame(stages(2),true,true,'clock-other')
+    check('change history does not cross sessions', !find(unrelated,'pb-changes'))
+  } finally { Date.now = origTime }
 
   // --- v3.1 host live config HTTP & read-only progressAnchor ---------------
   console.log('v3.1 host live config & progressAnchor')
@@ -767,6 +883,27 @@ check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') 
   check('disabling outlinePolicy via HTTP immediately silences systemPrompt.section', v31Sections[0].text() === '')
   const cfgReset = await callRoute('/progress-board/config', 'POST', '/progress-board/config', { reset: true })
   check('reset restores default Host config immediately', cfgReset.status === 200 && cfgReset.json.config.outlinePolicy === true && v31Sections[0].text().includes('todo_write'))
+
+  v31Handlers.get('session/event')(v31Session, {seq:5,type:'turn/end',timestamp:65000})
+  const ended = anchorSvc.get('sess-anchor-1',165000)
+  check('elapsed freezes and ETA disappears after turn end', ended.time.elapsedSec === 64 && ended.time.etaBasis === 'none')
+  const {createConfigStore} = await import('../src/host/config.js')
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pb-config-'))
+  const settingsFile = path.join(dir,'config.json')
+  try {
+    const load = () => createConfigStore({settingsFile,callThreshold:9})
+    const config = load()
+    config.update({outlinePolicy:false,callThreshold:15})
+    check('disk settings survive restart', !load().get().outlinePolicy && load().get().callThreshold === 15)
+    fs.writeFileSync(settingsFile,'{invalid')
+    check('damaged settings fall back to deployment defaults', load().get().callThreshold === 9)
+    config.reset()
+    check('reset removes overrides', !fs.existsSync(settingsFile) && config.get().callThreshold === 9)
+    fs.mkdirSync(settingsFile)
+    let failed = false
+    try { config.update({callThreshold:55}) } catch { failed = true }
+    check('failed replacement preserves active policy and cleans temporary files', failed && config.get().callThreshold === 9 && fs.readdirSync(dir).length === 1)
+  } finally { fs.rmSync(dir,{recursive:true,force:true}) }
 
   console.log(failures === 0 ? '\nPASS' : `\nFAILED (${failures})`)
   process.exit(failures === 0 ? 0 : 1)

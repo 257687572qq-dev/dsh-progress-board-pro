@@ -1,0 +1,134 @@
+// Optional dev-only browser regression. See docs/MAINTENANCE.md for setup.
+import { createRequire } from 'node:module'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import assert from 'node:assert/strict'
+
+const require = createRequire(import.meta.url)
+const { chromium } = require('playwright-core')
+const root = fileURLToPath(new URL('../', import.meta.url))
+const theme = join(dirname(require.resolve('@deepseek-ai/dsh/package.json')), '../dsh-client-ui-theme/src/styles/design-platform.css')
+const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome' })
+try {
+  const page = await browser.newPage({ viewport: { width: 414, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
+  const errors = []
+  page.on('pageerror', err => errors.push(err.message))
+  page.setDefaultTimeout(4000)
+  await page.route('http://board.test/', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><div id="panel"></div><div id="dock"></div>',
+  }))
+  await page.goto('http://board.test/')
+  await page.addStyleTag({path: theme})
+  await page.addStyleTag({content: 'body { margin:0; font: 14px "Microsoft YaHei",sans-serif; } #panel {height:auto} .pb-panel.pb-wp {height:auto;scrollbar-gutter:auto} button {font:inherit}'})
+  for (const pkg of ['react','react-dom']) {
+    await page.addScriptTag({path: join(dirname(require.resolve(pkg)), 'umd', pkg + '.production.min.js')})
+  }
+  await page.evaluate(() => { window.__ModuleLoader__ = { load: m => { window.plugin = m.factory(() => window.React) } } })
+  await page.addScriptTag({path: join(root, 'client.js')})
+  await page.evaluate(() => {
+    const components = {}
+    const ctx = {
+      slots: { inject: (_, cb) => cb(), register: (opt, component) => { components[opt.name] = component } },
+      locale: {getLocale: () => ({active: window.language || 'zh'}), register: () => () => {}},
+      effect: f => f(), inject: (_, f) => f({...ctx, sidebarRightTabs:{register(){}}}),
+    }
+    window.plugin.apply(ctx)
+    Object.defineProperty(navigator, 'clipboard', {value: {writeText: async value => { window.copied = value }}})
+    const panel = ReactDOM.createRoot(document.querySelector('#panel'))
+    const dock = ReactDOM.createRoot(document.querySelector('#dock'))
+    const start = Date.now()
+    Date.now = () => start + (window.elapsed || 0)
+    window.draw = (options = {}) => {
+      const names = options.done ? ['核对包元数据完整性','校验双语文案对齐','复核文档与实现一致','梳理客户端注册面','形成交付结论'] : ['梳理注册流程','完成邮箱校验','完善异常提示：覆盖弱网与重复提交','验证移动端布局','运行回归测试']
+      const plan = names.map((content,i) => ({
+        content: options.blocked && i === 3 ? '阻塞：等待测试账号' : content,
+        status: options.done || i < 2 ? 'completed' : i === 2 ? 'in_progress' : 'pending',
+      }))
+      const nodes = new Map()
+      if (options.outcome) {
+        nodes.set(1,{kind:'user',anchorSeq:1,data:{content:[{type:'text',text:'核对注册页'},{type:'image',text:'PRIVATE'}]}})
+        const result = (seq,name,args,text) => nodes.set(seq,{kind:'tool-call',anchorSeq:seq,data:{root:{
+          name,kind:'tool-result',seq,callId:String(seq),call:{argsRaw:JSON.stringify(args)},content:[{type:'text',text}],
+        }}})
+        result(2,'str_replace_editor',{command:'create',path:'tests/signup.test.ts'},'')
+        result(3,'str_replace_editor',{command:'str_replace',path:'src/signup.ts'},'')
+        result(4,'bash',{command:'npm test'},'Tests: 1 failed, 17 passed, 18 total\n[exit code: 1]')
+      }
+      const props = {
+        sessionId: options.sid || 'demo',
+        useSession: f => f({running: !options.stop}), useProjection: () => options.none ? null : plan,
+        useChat: f => f({nodes}),
+      }
+      panel.render(React.createElement(components['sidebar.right.pane.tab'], props))
+      dock.render(React.createElement(components['conversation.input.dock'], props))
+    }
+    localStorage.setItem('dsh.progress-board.history.demo',JSON.stringify(Array.from({length:5},(_,i)=>({items:[{content:'历史记录'+i,status:'completed'}]}))))
+    window.draw()
+  })
+  await page.locator('.pb-wp-step').first().waitFor()
+  const panel = page.locator('#panel')
+  await page.evaluate(()=>{ window.elapsed=43000; draw() })
+  await panel.getByText('43s',{exact:true}).first().waitFor()
+  for (const mode of ['light','dark']) {
+    await page.evaluate(dark => document.body.toggleAttribute('data-ds-dark-theme', dark), mode === 'dark')
+    await panel.screenshot({path:join(root,'docs','preview-' + mode + '.png')})
+  }
+  await page.evaluate(() => {
+    document.body.removeAttribute('data-ds-dark-theme')
+    localStorage.setItem('dsh.progress-board.history.completed',localStorage.getItem('dsh.progress-board.history.demo'))
+    document.body.style.background = '#f1ede5'
+    draw({done:true,stop:true,sid:'completed'})
+  })
+  await page.setViewportSize({width:550,height:668})
+  await page.locator('[data-state="done"]').waitFor()
+  await panel.screenshot({path:join(root,'docs','preview-complete.png')})
+  assert.equal(await panel.locator('.pb-wp-step').count(), 5)
+  assert.equal(await panel.locator('.pb-wp-track,.pb-wp-filters,.pb-wp-focus').count(), 0)
+  await page.getByRole('button',{name:'更多操作'}).click()
+  await page.getByRole('button',{name:'复制 JSON 快照'}).click()
+  assert.equal(JSON.parse(await page.evaluate(()=>window.copied)).metrics.done,5)
+  await page.keyboard.press('Escape')
+  await page.locator('.pb-wp-histbtn').click()
+  await panel.locator('.pb-wp-hist').waitFor()
+  await page.locator('.pb-wp-histbtn').click()
+  await page.locator('.pb-wp-step').first().click()
+  await page.locator('.pb-wp-inspector').waitFor()
+  await page.evaluate(()=>draw())
+  await page.locator('.pb-toggle').click()
+  await page.locator('.pb-steps').waitFor()
+  await page.getByText('聚焦',{exact:true}).click()
+  assert.equal(await page.locator('.pb-wp-list').count(), 0)
+  await page.getByText('全部步骤',{exact:true}).click()
+  await page.evaluate(() => draw({blocked:true}))
+  await page.locator('.pb-review').click()
+  await page.locator('.pb-wp-inspector').waitFor()
+  assert.equal(await page.locator('.pb-wp-step').count(),1)
+  await page.locator('.pb-handoff').click()
+  assert.match(await page.evaluate(() => window.copied), /等待测试账号/)
+  for (const width of [270,320,414,720]) {
+    await page.setViewportSize({width,height:670})
+    const clipped = await page.evaluate(() => [...document.querySelectorAll('.pb-panel,.pb-wp-head,.pb-wp-head-actions,.pb-actions,.pb-wp-workspace,.pb-wp-sum,.pb-review,.pb-head')].filter(e=>e.scrollWidth > e.clientWidth+1).map(e=>e.className))
+    assert.deepEqual(clipped,[], String(width) + 'px overflow: ' + clipped)
+  }
+  await page.setViewportSize({width:428,height:780})
+  await page.evaluate(()=>draw({outcome:true,stop:true,sid:'evidence'}))
+  await page.locator('.pb-evidence[open]').waitFor()
+  assert.match(await panel.innerText(), /通过 17 · 失败 1/)
+  await panel.screenshot({path:join(root,'docs','preview-results.png')})
+  await page.locator('.pb-resume summary').click()
+  assert.equal(await page.locator('.pb-resume input').inputValue(),'')
+  await page.getByText('带入本轮需求',{exact:false}).click()
+  await page.waitForFunction(()=>document.querySelector('.pb-resume input').value==='核对注册页')
+  await page.locator('.pb-resume input').fill('修复注册页面')
+  await page.locator('.pb-handoff').click()
+  assert.match(await page.evaluate(()=>window.copied), /修复注册页面[\s\S]*signup.test.ts/)
+  await page.evaluate(() => draw({none:true, sid:'other'}))
+  await page.locator('[data-source="waiting"]').waitFor()
+  assert.doesNotMatch(await panel.innerText(),/测试账号|邮箱校验/)
+  await page.evaluate(() => { window.language='en'; draw({sid:'en',stop:true}) })
+  await page.getByText('Copy handoff',{exact:true}).waitFor()
+  assert.deepEqual(errors,[])
+  console.log('PASS browser previews, dock, focus, review, copy, widths, session change and English')
+} finally {
+  await browser.close()
+}

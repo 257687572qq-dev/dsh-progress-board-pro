@@ -56,7 +56,14 @@ const buildMatch = client.match(/const BUILD_VERSION = '([^']+)'/)
 const buildVer = buildMatch ? buildMatch[1] : ''
 check('client.js BUILD_VERSION matches package.json version', buildVer === pkg.version, { buildVer, pkgVersion: pkg.version })
 
+const host = fs.readFileSync(path.join(root, 'index.js'), 'utf8')
+check('host version matches package', host.includes("HOST_VERSION = '" + pkg.version + "'"))
 const requiredFiles = [
+  'src/host/config.js',
+  'docs/preview-dark.png',
+  'docs/preview-complete.png',
+  'docs/preview-results.png',
+  'docs/preview-light.png',
   'index.js',
   'client.js',
   'cordis.patch.yml',

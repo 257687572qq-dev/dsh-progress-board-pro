@@ -1,8 +1,8 @@
 {
   "name": "dsh-progress-board-pro",
-  "version": "3.1.0",
+  "version": "4.0.0-rc.3",
   "type": "module",
-  "description": "Live task outline & progress workbench for DeepSeek Harness (DSH): turn-start short-sentence outline policy, native live Settings page, Web Audio completion cues, subagent collaboration strip, read-only progressAnchor export, and full right-sidebar console.",
+  "description": "Native DSH checklist tracking with a compact dock, blocker review, a local change trail and portable handoffs. Optional planning guidance, no extra agent tools.",
   "license": "MIT",
   "author": "Miles (https://github.com/257687572qq-dev)",
   "repository": {
@@ -58,14 +58,20 @@
     "docs/preview.svg",
     "docs/preview-dark.png",
     "docs/preview-light.png",
+    "docs/preview-complete.png",
+    "docs/preview-results.png",
     "icon.svg",
-    "test/*.cjs"
+    "test/*.cjs",
+    "src/host/*.js"
   ],
   "scripts": {
     "test": "node test/board.test.cjs",
     "audit": "node test/css-audit.cjs",
     "check:release": "node test/release-check.cjs",
-    "pack:tgz": "npm run check:release && npm pack"
+    "pack:tgz": "npm run check:build && npm test && npm run audit && npm run check:release && npm pack",
+    "build": "node scripts/build-client.mjs",
+    "check:build": "node scripts/build-client.mjs --check",
+    "preview": "node scripts/render-previews.mjs"
   },
   "dsh": {
     "bundle": {

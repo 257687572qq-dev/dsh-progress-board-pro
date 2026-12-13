@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "实时工作进度",
-    "description": "DSH 任务大纲与进度工作台（v3.1）：开局 systemPrompt.section 短句大纲规范 + 原生可视化设置页（热更新免重启）+ Web Audio 零依赖轻提示音 + 协作子代理进度区 + 面向压缩插件的只读 progressAnchor 双平面接口 + 短句提炼、碎片自动归组与完整右侧工作台。",
+    "description": "查看当前步骤、定位阻塞，复制未完成项接续工作。使用原生清单，支持只看进度、历史和 JSON 快照。",
     "detail": "docs/DETAIL.zh.md"
   }
 }
