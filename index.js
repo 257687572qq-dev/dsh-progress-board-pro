@@ -3,7 +3,7 @@ import { createConfigStore } from './src/host/config.js'
 export { DEFAULT_CONFIG, normalizeConfig } from './src/host/config.js'
 
 export const name = 'progress-board'
-export const HOST_VERSION = '4.0.0-rc.3'
+export const HOST_VERSION = '4.0.0'
 export const ANCHOR_VERSION = 1
 
 export const ROUTES = Object.freeze({

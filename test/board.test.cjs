@@ -780,6 +780,20 @@ check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') 
   const reran=facts([passRun,...ops,failRun])
   check('latest rerun supersedes prior failure even out of order',reran.tests.passed===18 && !reran.tests.abnormal && !reran.streak)
   check('edits after test require verification',facts([...ops,passRun,edit(10,'insert','new.js')]).afterTests)
+  const nativeOps = [boundary,
+    resultNode(3,'write',{file_path:'src\\sum.cjs',content:'PRIVATE'},'<content>\nCreated file\n</content>'),
+    resultNode(4,'write',{file_path:'old.js'},'<content>\nUpdated file\n</content>'),
+    resultNode(5,'edit',{file_path:'old.js',new_string:'PRIVATE'}),
+    resultNode(6,'edit',{file_path:'bad.js'},'',true)]
+  const native = facts(nativeOps)
+  check('native write separates new files from replacements',native.count===2 && native.files[0].created && native.files[0].path==='src/sum.cjs' && !native.files[1].created)
+  check('native edits deduplicate and exclude failed writes and bodies',native.failures===1 && !JSON.stringify(native).includes('PRIVATE'))
+  const pwsh = (seq,text) => resultNode(seq,'pwsh',{command:'node --test sum.test.cjs'},text)
+  const denied = pwsh(7,'ℹ pass 0\nℹ fail 1\nError: spawn EPERM\n[exit code: 1]')
+  const retry = pwsh(8,'ℹ pass 2\nℹ fail 0')
+  check('Windows test failure detected',facts([...nativeOps,denied]).tests.abnormal)
+  check('Windows rerun and later edit',facts([boundary,denied,retry]).tests.passed===2 && facts([boundary,retry,resultNode(9,'edit',{file_path:'sum.cjs'})]).afterTests)
+  check('unparsed test rerun invalidates previous pass',!facts([boundary,retry,pwsh(9,'[exit code: 1]')]).tests)
   check('pytest summary parsed',facts([boundary,run(4,'python -m pytest','=== 2 failed, 8 passed in 0.42s ===')]).tests.failed===2)
   const errors=facts([boundary,...[3,4,5].map(i=>run(i,'build','[timed out after 8000ms]'))])
   check('consecutive failures and timeout count',errors.streak===3 && errors.timeouts===3)

@@ -1,6 +1,6 @@
 {
   "name": "dsh-progress-board-pro",
-  "version": "4.0.0-rc.3",
+  "version": "4.0.0",
   "type": "module",
   "description": "Native DSH checklist tracking with a compact dock, blocker review, a local change trail and portable handoffs. Optional planning guidance, no extra agent tools.",
   "license": "MIT",

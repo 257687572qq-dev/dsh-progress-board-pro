@@ -20,20 +20,28 @@ function testCounts(output) {
 function resultFact(root) {
   if (factCache.has(root)) return factCache.get(root)
   const fact = { failed: !!(root.isError || root.error) }
-  if (root.name === 'str_replace_editor' || root.name === 'bash') {
+  const shell = root.name === 'bash' || root.name === 'pwsh'
+  const native = root.name === 'write' || root.name === 'edit'
+  if (native || shell || root.name === 'str_replace_editor') {
     let args
     try { args = JSON.parse(root.call?.argsRaw || root.argsRaw || '{}') } catch { args = {} }
-    if (root.name === 'str_replace_editor' && !fact.failed &&
-        ['create','insert','str_replace'].includes(args?.command) && typeof args.path === 'string') {
-      const path = args.path.replace(/\\/g, '/').replace(/^\.\//, '')
-      if (path && !/[\r\n\0]/.test(path)) fact.file = { path, created: args.command === 'create' }
+    const legacy = root.name === 'str_replace_editor' && ['create','insert','str_replace'].includes(args?.command)
+    const rawPath = native ? args?.file_path : args?.path
+    if ((legacy || native) && !fact.failed && typeof rawPath === 'string') {
+      const path = rawPath.replace(/\\/g, '/').replace(/^\.\//, '')
+      // write can replace an existing file. Only a creation receipt proves a new file.
+      const created = legacy ? args.command === 'create' : root.name === 'write' &&
+        Array.isArray(root.content) && root.content.some(b => b?.type === 'text' &&
+          /<content>\s*Created file\s*<\/content>/.test(b.text))
+      if (path && !/[\r\n\0]/.test(path)) fact.file = { path, created }
     }
-    if (root.name === 'bash' && Array.isArray(root.content) && !args?.run_in_background) {
+    if (shell && Array.isArray(root.content) && !args?.run_in_background) {
       const tail = root.content.slice(-4).map(b => b?.type === 'text' && typeof b.text === 'string'
         ? b.text.slice(-8192) : '').join('\n')
       fact.timeout = /^\[timed out after \d+ms\]/m.test(tail)
       fact.failed ||= fact.timeout || /^\[(?:exit code: -?[1-9]\d*|killed by signal: .+|stopped: .+)\]\s*$/m.test(tail)
       if (/^\s*(?:npm (?:run )?test|pnpm (?:run )?test|yarn test|node --test|(?:python3? -m )?pytest|(?:npx )?(?:jest|vitest))(?=\s|$)/i.test(args?.command || '')) {
+        fact.testRun = true
         fact.tests = testCounts(tail)
         fact.failed ||= !!fact.tests?.failed
       }
@@ -59,8 +67,8 @@ function collectEvidence(results, boundary) {
       if (tests) afterTests = true
       if (!files.get(fact.file.path)?.created) files.set(fact.file.path, fact.file)
     }
-    if (fact.tests) {
-      tests = { ...fact.tests, abnormal: fact.failed }
+    if (fact.testRun) {
+      tests = fact.tests ? { ...fact.tests, abnormal: fact.failed } : null
       afterTests = false
     }
   }

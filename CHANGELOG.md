@@ -3,6 +3,12 @@
 All notable changes to this plugin are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 4.0.0 - 2026-12-14
+
+- Track native DSH checklists in a compact dock with history, focus mode, failure review and user-controlled handoffs. Removed synthetic tasks and automatic completion.
+- Recognize native write and edit receipts and Windows pwsh test summaries alongside legacy editor and bash calls. A new test command without a readable summary clears older counts.
+- 新增原生文件写入和 Windows 测试结果识别。重跑后无法读取统计时，清除旧数字。进度跟随原生清单，支持聚焦、历史回看、异常复核和手动接续。
+
 ## 4.0.0-rc.3 - 2026-12-13
 
 - Added per-turn file outcomes, recognized test summaries, timeout and failure indications, and a warning for edits after a test run.

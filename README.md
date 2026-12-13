@@ -18,8 +18,8 @@
 
 [异常状态示例](docs/preview-results.png) 使用浏览器示例数据。没有识别到执行记录时，界面保留原有的简洁布局。
 
-- 在已加载的对话中，以最近一个用户消息为边界，按路径汇总 DSH 原生 str_replace_editor 成功返回的新增和修改记录，最多列出 60 个路径。命令行写文件、外部工具或撤销操作不一定能识别。没有扫描磁盘，也没有核对最终差异。
-- 只在常见测试命令的可见输出尾部识别 Node、pytest、Jest 等摘要，显示最近一份能识别的数字。不同命令可能测试不同范围，不代表项目整体通过。执行异常次数覆盖本轮可见的顶层调用，包含失败后已重试的记录。
+- 在已加载的对话中，以最近一个用户消息为边界，按路径汇总 DSH 原生 write、edit 和 str_replace_editor 成功返回的新增和修改记录，最多列出 60 个路径。命令行写文件、外部工具或撤销操作不一定能识别。没有扫描磁盘，也没有核对最终差异。
+- 只在 pwsh 和 bash 常见测试命令的可见输出尾部识别 Node、pytest、Jest 等摘要，显示最近一次可识别测试命令的统计，重跑后若无法解析则清除旧数字。不同命令可能测试不同范围，不代表项目整体通过。执行异常次数覆盖本轮可见的顶层调用，包含失败后已重试的记录。
 - 记录连续失败、超时、测试异常与测试后改动。异常提示只供排查，不会自动重试。文件路径可能包含个人信息，分享前请检查。
 - 打开「预览接续说明」，可自行填写目标，或点「带入本轮需求」读取当前轮用户文字的前 500 个字符。不会导入附件、模型思考、完整工具输出或文件正文。点击「复制接续说明」后由你决定粘贴到哪个对话。目标只在当前面板内临时保留。历史计划无法完整还原原始环境或未加载的会话事件。
 
@@ -33,15 +33,15 @@
 
 ## 安装和升级
 
-当前为 **4.0.0-rc.3** 候选版，目标 DSH ≥ 0.2.2-rc.5，插件源码要求 Node.js ≥ 18，实际运行还需满足 DSH 自身的版本要求。无需安装前端依赖。
+当前为 **4.0.0** 正式版，目标 DSH ≥ 0.2.2-rc.5，插件源码要求 Node.js ≥ 18，实际运行还需满足 DSH 自身的版本要求。无需安装前端依赖。
 
-下载 [v4.0.0-rc.3 安装包](https://github.com/257687572qq-dev/dsh-progress-board-pro/releases/download/v4.0.0-rc.3/dsh-progress-board-pro-4.0.0-rc.3.tgz)，在包所在目录执行以下命令。Web 用户把 `desktop` 换成 `web`。
+下载 [v4.0.0 安装包](https://github.com/257687572qq-dev/dsh-progress-board-pro/releases/download/v4.0.0/dsh-progress-board-pro-4.0.0.tgz)，在包所在目录执行以下命令。Web 用户把 `desktop` 换成 `web`。
 
 ```sh
-dsh plugin --profile desktop add ./dsh-progress-board-pro-4.0.0-rc.3.tgz
+dsh plugin --profile desktop add ./dsh-progress-board-pro-4.0.0.tgz
 ```
 
-也可以在插件页填写 `github:257687572qq-dev/dsh-progress-board-pro`。该入口跟随主分支，当前包含候选版。需要稳定版请下载 [v3.1.0](https://github.com/257687572qq-dev/dsh-progress-board-pro/releases/tag/v3.1.0)。已经使用 `link:` 的用户无需重复安装。升级 Host 后需要完整重启，单独刷新只能替换客户端。
+也可以在插件页填写 `github:257687572qq-dev/dsh-progress-board-pro`。该入口跟随主分支，如需回退可下载 [v3.1.0](https://github.com/257687572qq-dev/dsh-progress-board-pro/releases/tag/v3.1.0)。已经使用 `link:` 的用户无需重复安装。升级 Host 后需要完整重启，单独刷新只能替换客户端。
 
 ## 如何理解进度
 
