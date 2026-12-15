@@ -59,6 +59,7 @@
     "docs/preview-dark.png",
     "docs/preview-light.png",
     "docs/preview-complete.png",
+    "docs/preview-complete-dark.png",
     "docs/preview-results.png",
     "icon.svg",
     "test/*.cjs",

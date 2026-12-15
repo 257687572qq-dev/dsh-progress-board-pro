@@ -19,7 +19,7 @@ try {
   }))
   await page.goto('http://board.test/')
   await page.addStyleTag({path: theme})
-  await page.addStyleTag({content: 'body { margin:0; font: 14px "Microsoft YaHei",sans-serif; } #panel {height:auto} .pb-panel.pb-wp {height:auto;scrollbar-gutter:auto} button {font:inherit}'})
+  await page.addStyleTag({content: 'body { margin:0; font: 14px "Microsoft YaHei",sans-serif; } #panel {height:auto;background:var(--dsw-alias-bg-base)} .pb-panel.pb-wp {height:auto;scrollbar-gutter:auto} button {font:inherit}'})
   for (const pkg of ['react','react-dom']) {
     await page.addScriptTag({path: join(dirname(require.resolve(pkg)), 'umd', pkg + '.production.min.js')})
   }
@@ -54,10 +54,11 @@ try {
     const start = Date.now()
     Date.now = () => start + (window.elapsed || 0)
     window.draw = (options = {}) => {
-      const names = options.done ? ['核对包元数据完整性','校验双语文案对齐','复核文档与实现一致','梳理客户端注册面','形成交付结论'] : ['梳理注册流程','完成邮箱校验','完善异常提示：覆盖弱网与重复提交','验证移动端布局','运行回归测试']
+      const names = ['梳理注册流程','修复邮箱校验','补充错误提示','适配移动端布局','运行回归测试']
+      const completed = options.completed ?? 2
       const plan = names.map((content,i) => ({
         content: options.blocked && i === 3 ? '阻塞：等待测试账号' : content,
-        status: options.done || i < 2 ? 'completed' : i === 2 ? 'in_progress' : 'pending',
+        status: i < completed ? 'completed' : i === completed ? 'in_progress' : 'pending',
       }))
       const nodes = new Map()
       if (options.outcome) {
@@ -78,25 +79,38 @@ try {
       dock.render(React.createElement(components['conversation.input.dock'], props))
     }
     localStorage.setItem('dsh.progress-board.history.demo',JSON.stringify(Array.from({length:5},(_,i)=>({items:[{content:'历史记录'+i,status:'completed'}]}))))
-    window.draw()
+    window.draw({completed:0})
   })
   await page.locator('.pb-wp-step').first().waitFor()
   const panel = page.locator('#panel')
-  await page.evaluate(()=>{ window.elapsed=43000; draw() })
-  await panel.getByText('43s',{exact:true}).first().waitFor()
-  for (const mode of ['light','dark']) {
-    await page.evaluate(dark => document.body.toggleAttribute('data-ds-dark-theme', dark), mode === 'dark')
-    await panel.screenshot({path:join(root,'docs','preview-' + mode + '.png')})
+  // One continuous run, with identical viewport and task data in both themes.
+  const advance = async (completed, elapsed) => {
+    await page.evaluate(([completed, elapsed]) => {
+      window.elapsed = elapsed
+      draw({ completed, stop: completed === 5 })
+    }, [completed, elapsed])
+    await page.waitForFunction(n => document.querySelectorAll('.pb-wp-step[data-status="completed"]').length === n, completed)
   }
-  await page.evaluate(() => {
-    document.body.removeAttribute('data-ds-dark-theme')
-    localStorage.setItem('dsh.progress-board.history.completed',localStorage.getItem('dsh.progress-board.history.demo'))
-    document.body.style.background = '#f1ede5'
-    draw({done:true,stop:true,sid:'completed'})
-  })
-  await page.setViewportSize({width:550,height:668})
-  await page.locator('[data-state="done"]').waitFor()
-  await panel.screenshot({path:join(root,'docs','preview-complete.png')})
+  const capturePair = async names => {
+    let size
+    for (const [i,name] of names.entries()) {
+      await page.evaluate(dark => document.body.toggleAttribute('data-ds-dark-theme', dark), i === 1)
+      await panel.screenshot({path:join(root,'docs','preview-' + name + '.png'), animations:'disabled'})
+      const box = await panel.boundingBox()
+      if (size) assert.deepEqual(box,size)
+      size = box
+    }
+    await page.evaluate(()=>document.body.removeAttribute('data-ds-dark-theme'))
+  }
+  await advance(1,12000)
+  await advance(2,35000)
+  await page.evaluate(()=>{window.elapsed=43000; draw()})
+  await panel.getByText('43s',{exact:false}).first().waitFor()
+  await capturePair(['light','dark'])
+  await advance(3,51000)
+  await advance(4,68000)
+  await advance(5,89000)
+  await capturePair(['complete','complete-dark'])
   assert.equal(await panel.locator('.pb-wp-step').count(), 5)
   assert.equal(await panel.locator('.pb-wp-track,.pb-wp-filters,.pb-wp-focus').count(), 0)
   await page.getByRole('button',{name:'更多操作'}).click()
