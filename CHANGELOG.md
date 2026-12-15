@@ -3,7 +3,7 @@
 All notable changes to this plugin are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
-## 4.5.0 - Unreleased
+## 4.5.0 - 2026-12-15
 
 - Added live tool and approval status, step clocks, progress percentages and repeated-error detection.
 - Show turn token usage and estimated CNY charges by Beijing request time, model and cache bucket. Amounts are estimates only.
