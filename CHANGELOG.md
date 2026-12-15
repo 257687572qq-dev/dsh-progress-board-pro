@@ -3,6 +3,13 @@
 All notable changes to this plugin are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 4.5.0 - Unreleased
+
+- Added live tool and approval status, step clocks, progress percentages and repeated-error detection.
+- Show turn token usage and estimated CNY charges by Beijing request time, model and cache bucket. Amounts are estimates only.
+- Added optional notifications and local handoff snapshots, session overview and navigation, subagent call timing and on-demand native edit excerpts.
+- Failed or unidentified test reruns and untested edits no longer qualify for a clean completion cue.
+
 ## 4.0.0 - 2026-12-14
 
 - Track native DSH checklists in a compact dock with history, focus mode, failure review and user-controlled handoffs. Removed synthetic tasks and automatic completion.

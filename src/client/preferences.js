@@ -8,6 +8,9 @@ function readClientPrefs() {
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_PREFS }
     return {
+      notifications: parsed.notifications === true,
+      autoSave: parsed.autoSave === true,
+      tokenLimit: Number.isSafeInteger(parsed.tokenLimit) && parsed.tokenLimit>0 ? parsed.tokenLimit : 0,
       focusOnly: parsed.focusOnly === true,
       dockEnabled: typeof parsed.dockEnabled === 'boolean' ? parsed.dockEnabled : DEFAULT_PREFS.dockEnabled,
       showPrevious: typeof parsed.showPrevious === 'boolean' ? parsed.showPrevious : DEFAULT_PREFS.showPrevious,

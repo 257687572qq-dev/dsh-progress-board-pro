@@ -1,9 +1,11 @@
 function BoardPanel(props) {
   const t = makeT(props)
   const [prefs, updatePrefs] = useClientPrefs()
-  const view = useWorkProgress(props, t, prefs)
+  const view = useWorkProgress({...props,panel:true}, t, prefs)
   const sessionKey = props && props.sessionId !== undefined ? String(props.sessionId) : ''
 
+  const [drawer,showDrawer]=useState('')
+  const [savedMsg,savedFeedback]=useState('')
   const [more, setMore] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const menuRef = useRef(null)
@@ -129,6 +131,8 @@ function BoardPanel(props) {
   const evidence = view.evidence
   const hasResults = !empty || !!evidence
   const needsCheck = requiresReview(view)
+  const warning=budgetWarning(view.monitor,prefs,view.pressure)
+  useEffect(()=>{savedFeedback('');showDrawer('')},[sessionKey,view.turn])
   const reviewCountForSound = needsCheck && complete
   // Subtle Web Audio cues on genuine live transitions (opt-in, never fires on history/reload).
   useEffect(() => {
@@ -280,7 +284,7 @@ function BoardPanel(props) {
     const isActive = step.status === 'in_progress'
     const isInspected = inspectedIdx === step.index
     const isCursor = visiblePos === safeCursor
-    const stepElapsed = formatDuration(step.elapsedMs)
+    const stepElapsed = formatDuration(step.elapsedMs) || (step.status==='completed'&&step.elapsedMs>0?'<1s':'')
 
 
     return h('li', {
@@ -370,6 +374,12 @@ function BoardPanel(props) {
         h('button', { type:'button', className:'pb-wp-btn', title:t('more'), 'aria-label':t('more'),
           'aria-expanded':more, onClick:()=>setMore(!more) }, h(PanelIcon, {name:'more'})),
         more && h('div', {className:'pb-menu'},
+          [['overview',tr('会话总览','Sessions')],['saved',tr('接续快照','Handoffs')]].map(([key,text])=>
+            h('button',{key,type:'button',className:'pb-wp-btn',onClick:()=>{showDrawer(key);setMore(false)}},text)),
+          !empty&&!view.stale&&!historyOpen&&h('button',{type:'button',className:'pb-wp-btn',onClick:()=>{
+            savedFeedback(saveCard(view,t,goal,sessionKey)?tr('已保存到本机','Saved locally'):t('errorNotice'))
+            setMore(false);showDrawer('saved')
+          }},tr('保存本轮快照','Save this turn')),
           h('button', {type:'button', className:'pb-wp-btn', 'aria-pressed':prefs.soundEnabled, onClick:()=>{
             updatePrefs({soundEnabled:!prefs.soundEnabled})
             if (!prefs.soundEnabled) playCue('completed')
@@ -379,6 +389,11 @@ function BoardPanel(props) {
           h(CopyGlyph), jsonCopyState === 'copied' ? t('copied') : jsonCopyState === 'error' ? t('errorNotice') : t('copyJsonTitle')),
           !empty && !historyOpen && h('small',null,t('source_' + view.source)))))),
 
+  drawer&&h('section',{className:'pb-drawer'},
+    h('button',{type:'button',className:'pb-wp-btn',onClick:()=>showDrawer('')},'× '+tr('收起','Close')),
+    drawer==='overview'?h(Overview,{id:sessionKey}):h('div',null,
+      h('small',{role:'status'},savedMsg),h(SavedList,{t}))),
+  !historyOpen&&(warning||view.activity)&&h('p',{className:'pb-wp-note'},[view.activity,warning].filter(Boolean).join(' · ')),
   reviewCount > 0 && !historyOpen && h('button', {
     type: 'button', className: 'pb-review', onClick: revealProblems, title: t('reviewStep'),
   }, h('strong', null, tx('attention', 'Review {n}', { n: reviewCount })),
@@ -499,11 +514,13 @@ function BoardPanel(props) {
       h('span', { className: 'pb-wp-subdot', 'aria-hidden': 'true' }),
       h('span', { className: 'pb-wp-subtitle', title: sa.title }, sa.title),
       h('span', { className: 'pb-wp-substatus' },
+        formatDuration(view.agents.find(a=>a.id===sa.id)?.elapsedMs)||null,' ',
         sa.status === 'completed'
           ? tx('subagentDone', '已完成')
           : (sa.status === 'failed' ? tx('subagentFailed', '异常') : tx('subagentRunning', '运行中'))))))),
 
-  !historyOpen && evidence && h(EvidencePanel, { evidence, t, key: view.turn }),
+  !historyOpen && evidence && h(EvidencePanel, { evidence, t, useChat:props.useChat, turn:view.turn, key: view.turn }),
+  !historyOpen && view.monitor && h(Usage,{view}),
   !historyOpen && view.changes.length > 0 && h('details', { className: 'pb-changes' },
     h('summary', null, t('changes')),
     view.changes.map((change, index) => h('div', { key: index },

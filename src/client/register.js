@@ -6,6 +6,7 @@ function createPlugin() {
   return {
     name: 'progress-board',
     inject: ['slots', 'locale'],
+    money, activityLabel, budgetWarning, overviewStatus, savedCards, saveCard, Usage, Overview,
     HistoryView,
     SettingsPage,
     summarizeStep,
@@ -31,6 +32,7 @@ function createPlugin() {
           return () => {}
         }
       }
+      ctx.effect(installAlerts)
       ctx.effect(() => registerDictionary('en', DICT.en))
       ctx.effect(() => registerDictionary('zh', DICT.zh))
       readLocale = () => {
@@ -42,6 +44,11 @@ function createPlugin() {
       }
 
       if (typeof ctx.inject === 'function') {
+        ctx.inject(['uiWorkspace'], scope=>{
+          if(typeof scope.uiWorkspace?.openSession!=='function')return
+          jumpSession=id=>scope.uiWorkspace.openSession(id)
+          scope.effect(()=>()=>{jumpSession=null})
+        })
         ctx.inject(['sidebarRightTabs', 'sidebarRight'], scope => {
           const tabs = scope.sidebarRightTabs
           const sidebar = scope.sidebarRight

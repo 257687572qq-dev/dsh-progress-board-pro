@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const { useEffect, useRef, useState } = React
-    const BUILD_VERSION = '4.0.0'
+    const BUILD_VERSION = '4.5.0'
 
     // src/client/constants.js
     /** Tunables — edit, save, and reload DSH to customize. */
@@ -30,6 +30,9 @@ window.__ModuleLoader__.load({
       dockEnabled: DOCK_ENABLED,
       focusOnly: false,
       showPrevious: SHOW_PREVIOUS,
+      notifications: false,
+      autoSave: false,
+      tokenLimit: 0,
       soundEnabled: false,
       subagentsEnabled: true,
       autoGroupActions: true,
@@ -771,6 +774,9 @@ window.__ModuleLoader__.load({
         const parsed = JSON.parse(raw)
         if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_PREFS }
         return {
+          notifications: parsed.notifications === true,
+          autoSave: parsed.autoSave === true,
+          tokenLimit: Number.isSafeInteger(parsed.tokenLimit) && parsed.tokenLimit>0 ? parsed.tokenLimit : 0,
           focusOnly: parsed.focusOnly === true,
           dockEnabled: typeof parsed.dockEnabled === 'boolean' ? parsed.dockEnabled : DEFAULT_PREFS.dockEnabled,
           showPrevious: typeof parsed.showPrevious === 'boolean' ? parsed.showPrevious : DEFAULT_PREFS.showPrevious,
@@ -890,6 +896,193 @@ window.__ModuleLoader__.load({
       } catch { /* ignore */ }
     }
 
+    // src/client/monitor.js
+    const tr = (zh,en) => preferChinese()?zh:en
+    const MONITOR_URL='/progress-board/anchor'
+    const streams=new Map()
+    let jumpSession=null
+    const BOOKMARKS='dsh.progress-board.saved.v45'
+
+    function money(value) {
+      if(!Number.isFinite(value)||value<0)return ''
+      return value>0&&value<0.0001?'<¥0.0001':'¥'+value.toFixed(4)
+    }
+
+    // One request in flight per target, shared across surfaces. Stop on last unmount.
+    function subscribeBoard(id,listener) {
+      if (typeof window==='undefined'||typeof window.fetch!=='function') return ()=>{}
+      let feed=streams.get(id)
+      if (!feed) {
+        feed={clients:new Set(),value:null}
+        streams.set(id,feed)
+        const poll=async()=>{
+          const abort=new AbortController()
+          feed.abort=abort
+          const timeout=setTimeout(()=>abort.abort(),6000)
+          try {
+            const res=await window.fetch(MONITOR_URL+(id?'?sessionId='+encodeURIComponent(id):''),{cache:'no-store',signal:abort.signal})
+            const data=res.ok?await res.json():null
+            feed.value=id?(data?.sessionId===id?data:null):(Array.isArray(data?.anchors)?data.anchors:null)
+          } catch {feed.value=null}
+          finally {clearTimeout(timeout)}
+          if (!feed.clients.size) return
+          for(const fn of feed.clients) fn(feed.value)
+          feed.timer=setTimeout(poll,id?3500:6500)
+        }
+        feed.timer=setTimeout(poll,0)
+      }
+      feed.clients.add(listener)
+      listener(feed.value)
+      return ()=>{
+        feed.clients.delete(listener)
+        if (!feed.clients.size && streams.get(id)===feed) {
+          clearTimeout(feed.timer)
+          feed.abort?.abort()
+          streams.delete(id)
+        }
+      }
+    }
+
+    function useMonitor(id,enabled,running,turn) {
+      const [sample,set]=useState(null)
+      useEffect(()=>{
+        if (!enabled) {set(null);return}
+        let timer
+        const stop=subscribeBoard(id,value=>set({id,turn,running,value}))
+        if (id&&!running) timer=setTimeout(stop,5200)
+        return ()=>{clearTimeout(timer);stop()}
+      },[id,enabled,running,turn])
+      if (!enabled||sample?.id!==id||sample.turn!==turn||sample.running!==running) return null
+      return !id||sample.value?.monitor?.running===running ? sample.value : null
+    }
+
+    function activityLabel(m) {
+      if (!m?.running) return ''
+      if (m.approval) return tr('等待你的授权','Awaiting approval')
+      const tool=m.tools?.[0]
+      if (!tool) return ''
+      const labels=new Map([
+        ['read',tr('正在读取文件','Reading files')],['write',tr('正在写入文件','Writing files')],
+        ['edit',tr('正在修改文件','Editing files')],['glob',tr('正在查找文件','Finding files')],
+        ['grep',tr('正在搜索代码','Searching code')],['wait_agent',tr('等待子代理返回','Waiting for agents')],
+        ['ask_user_question',tr('等待你的回答','Waiting for input')],
+        ['pwsh',tr('正在执行命令','Running a command')],['bash',tr('正在执行命令','Running a command')],
+        ['todo_write',tr('正在更新清单','Updating checklist')]])
+      return (labels.get(tool)||tr('正在调用工具','Using a tool'))+(m.tools.length>1?' × '+m.tools.length:'')
+    }
+
+    function budgetWarning(m,prefs,pressure) {
+      if (prefs.tokenLimit>0 && m?.usage?.total>=prefs.tokenLimit) return tr('本轮已达到 Token 提醒值','Turn token threshold reached')
+      if (pressure>=85) return tr('上下文占用较高，建议保存接续说明','High context usage. Save a handoff.')
+      return ''
+    }
+
+    function Usage({view}) {
+      const m=view.monitor,u=m?.usage
+      if (!m&&!view.pressure) return null
+      const row=(title,value)=>h('div',{key:title},h('span',null,title),h('b',null,value))
+      const count=n=>n.toLocaleString('en-US')
+      return h('details',{className:'pb-metrics'},
+        h('summary',null,h('span',null,tr('主会话本轮用量','Main turn usage')),
+          h('span',null,[u?count(u.total)+' tokens':null,money(u?.cny)?tr('预估 ','Est. ')+money(u.cny):null].filter(Boolean).join(' · ')||tr('等待数据','Waiting for data'))),
+
+        money(u?.cny)&&h('small',{className:'pb-price-note'},tr('金额根据模型公开单价及已记录用量估算，实际扣费以官方账单为准。','Estimated from published rates and recorded usage. Actual charges follow the official bill.')),
+        u&&row(tr('输入 / 输出','Input / output'),count(u.input)+' / '+count(u.output)),
+        u&&u.cached!=null&&u.input>0&&row(tr('缓存命中','Cache hit'),(100*u.cached/u.input).toFixed(1)+'%'),
+        m&&row(tr('工具调用 / 模型重试','Tool calls / retries'),m.calls+' / '+m.retries),
+        view.pressure!=null&&row(tr('会话上下文占用','Session context'),view.pressure+'%'),
+        u&&!money(u.cny)&&h('small',null,tr('本轮计价数据不全，暂无法估算。','Insufficient data to estimate this turn.')),
+        u?.recent?.length>0&&h('details',null,h('summary',null,tr('最近模型请求','Recent requests')),
+          u.recent.map((r,i)=>row('#'+(u.requests-u.recent.length+i+1),[count(r.tokens)+' tokens',r.peak==null?'':r.peak?tr('高峰','Peak'):tr('空闲','Off-peak'),money(r.cny)].filter(Boolean).join(' · ')))))
+    }
+
+    function savedCards() {
+      try {return JSON.parse(localStorage.getItem(BOOKMARKS)||'[]').filter(x=>typeof x?.body==='string'&&typeof x.title==='string'&&Number.isFinite(x.at)).slice(0,12)}
+      catch {return []}
+    }
+    function saveCard(view,t,goal,id) {
+      if (!view.total||view.stale||!id) return false
+      const body=handoffText(view,t,goal)
+      if(body.length>48000)return false
+      const card={at:Date.now(),title:clip(goal||view.steps[0].raw,64),body,id,turn:view.turn,done:view.done,total:view.total}
+      try {
+        const next=[card,...savedCards().filter(x=>x.id!==id||x.turn!==view.turn||(!Number.isFinite(view.turn)&&x.title!==card.title))]
+        localStorage.setItem(BOOKMARKS,JSON.stringify(next.slice(0,12)))
+        return true
+      }catch{return false}
+    }
+
+    function SavedList({t}) {
+      const [cards,set]=useState(savedCards)
+      const [feedback,flash]=useState('')
+      return h('div',{className:'pb-saved'},
+        !cards.length&&h('small',null,tr('还没有保存的接续说明','No saved handoffs')),
+        cards.map((card,i)=>h('details',{key:card.at+'-'+i},
+          h('summary',null,card.done+'/'+card.total+' · '+card.title),
+          h('small',null,new Date(card.at).toLocaleString()),
+          h('pre',null,card.body),
+          h('button',{type:'button',className:'pb-wp-btn',onClick:async()=>{
+            try{const p=copyText(card.body);if(!p)throw Error();await p;flash(t('copied'))}catch{flash(t('errorNotice'))}
+          }},t('resume')),
+          h('button',{type:'button',className:'pb-wp-btn',onClick:()=>{
+            try{const next=savedCards().filter(x=>x.at!==card.at||x.id!==card.id);localStorage.setItem(BOOKMARKS,JSON.stringify(next));set(next)}
+            catch{flash(t('errorNotice'))}
+          }},tr('删除本地快照','Delete snapshot')))),
+        h('small',{role:'status'},feedback))
+    }
+
+    function overviewStatus(a) {
+      const s=a.board.summary
+      return a.monitor.approval?'approval':s.blocked?'blocked':a.monitor.running?'active':s.total&&s.done===s.total?'checked':'stopped'
+    }
+    function sessionLabel(a) {
+      return a.inFlight?.[0]?.title || a.label || String(a.sessionId).slice(-8)
+    }
+    function Overview({id}) {
+      const list=useMonitor('',true,false,null)
+      const labels={approval:tr('待授权','Approval'),blocked:tr('受阻','Blocked'),active:tr('运行中','Running'),checked:tr('已勾选','Checked'),stopped:tr('已停止','Stopped')}
+      const rows=(list||[]).filter(a=>a?.monitor&&a.board?.summary&&(a.monitor.running||a.board.summary.total))
+        .sort((a,b)=>Number(b.monitor.running)-Number(a.monitor.running)||b.updatedAt-a.updatedAt)
+      return h('div',{className:'pb-saved'},
+        h('small',null,tr('当前服务已加载的会话','Sessions loaded by this host')),
+        !rows.length&&h('p',null,list?tr('暂无任务','No tasks'):tr('正在连接或服务不可用','Connecting or unavailable')),
+        rows.map(a=>h('button',{key:a.sessionId,type:'button',className:'pb-session',
+          disabled:!jumpSession||id===a.sessionId,onClick:()=>jumpSession?.(a.sessionId)},
+          h('span',null,sessionLabel(a)),h('small',null,labels[overviewStatus(a)]+' · '+a.board.summary.done+'/'+a.board.summary.total))))
+    }
+
+    function backgroundAlerts() {
+      let prev=null
+      return subscribeBoard('',list=>{
+        if (!list) return
+        const next=new Map()
+        for (const a of list) {
+          if(!a?.monitor||!a.board?.summary) continue
+          const status=overviewStatus(a), prior=prev?.get(a.sessionId)
+          next.set(a.sessionId,status)
+          if (!prev||(!prior&&status!=='approval'&&status!=='blocked')||prior===status||!document.hidden||Notification.permission!=='granted')continue
+          const msg=status==='approval'?tr('等待授权','Approval needed'):status==='blocked'?tr('任务受阻','Task blocked'):
+            ['active','approval','blocked'].includes(prior)&&!a.monitor.running?
+              (status==='checked'?tr('清单已勾选，请复核','Checklist finished. Review results.'):tr('任务已停止','Task stopped')):''
+          if(msg)try{new Notification('DSH · '+msg,{tag:'progress-'+a.sessionId,silent:true})}catch{}
+        }
+        prev=next
+      })
+    }
+    function installAlerts() {
+      if(typeof Notification==='undefined'||typeof document==='undefined')return
+      let off
+      const sync=p=>{
+        if(p.notifications&&Notification.permission==='granted')off ||= backgroundAlerts()
+        else {off?.();off=null}
+      }
+      sync(readClientPrefs())
+      PREF_LISTENERS.add(sync)
+      const refresh=e=>{if(!e.key||e.key===PREFS_KEY)sync(readClientPrefs())}
+      window.addEventListener('storage',refresh)
+      return ()=>{window.removeEventListener('storage',refresh);PREF_LISTENERS.delete(sync);off?.()}
+    }
+
     // src/client/evidence.js
     // Only retain small derived facts. Never stringify commands, logs or file bodies.
     const factCache = new WeakMap()
@@ -898,7 +1091,7 @@ window.__ModuleLoader__.load({
       const text = output.replace(/\x1b\[[0-9;]*m/g, '').replace(/\r/g, '')
       const pass = text.match(/^[#ℹ]\s+pass\s+(\d+)\s*$/m)
       const fail = text.match(/^[#ℹ]\s+fail\s+(\d+)\s*$/m)
-      if (pass && fail) return { passed: Number(pass[1]), failed: Number(fail[1]) }
+      if (pass && fail && (Number(pass[1]) || Number(fail[1]))) return { passed: Number(pass[1]), failed: Number(fail[1]) }
       const lines = text.split('\n').reverse()
       for (const row of lines) {
         if (!/^\s*(?:Tests:?\s+|=*\s*\d+ (?:passed|failed|errors?)\b.* in [\d.]+s)/i.test(row)) continue
@@ -923,10 +1116,14 @@ window.__ModuleLoader__.load({
         if ((legacy || native) && !fact.failed && typeof rawPath === 'string') {
           const path = rawPath.replace(/\\/g, '/').replace(/^\.\//, '')
           // write can replace an existing file. Only a creation receipt proves a new file.
-          const created = legacy ? args.command === 'create' : root.name === 'write' &&
+          const created = root.meta?.operation==='create' || (legacy ? args.command === 'create' : root.name === 'write' &&
             Array.isArray(root.content) && root.content.some(b => b?.type === 'text' &&
-              /<content>\s*Created file\s*<\/content>/.test(b.text))
+              /<content>\s*Created file\s*<\/content>/.test(b.text)))
           if (path && !/[\r\n\0]/.test(path)) fact.file = { path, created }
+          if(fact.file && native && Array.isArray(root.meta?.diffs)) {
+            if(!created && root.meta.diffs.length===0) delete fact.file
+            else fact.file.hunks=root.meta.diffs.length
+          }
         }
         if (shell && Array.isArray(root.content) && !args?.run_in_background) {
           const tail = root.content.slice(-4).map(b => b?.type === 'text' && typeof b.text === 'string'
@@ -940,6 +1137,14 @@ window.__ModuleLoader__.load({
           }
         }
       }
+      if(fact.failed){
+        // Compare short local fingerprints without recording commands or stderr in exports.
+        const tail=Array.isArray(root.content)?String(root.content.at(-1)?.text||'').slice(-512):''
+        const key=String(root.name)+'|'+String(root.call?.argsRaw||'').slice(0,512)+'|'+tail
+        let hash=0
+        for(let i=0;i<key.length;i++)hash=(Math.imul(hash,31)+key.charCodeAt(i))|0
+        if(tail)fact.signature=hash
+      }
       factCache.set(root, fact)
       return fact
     }
@@ -949,34 +1154,44 @@ window.__ModuleLoader__.load({
       const current = results.filter(item => item.seq > boundary).sort((a,b) => a.end - b.end)
       const files = new Map()
       const seen = new Set()
+      let same=0, prior=null, testFailed=false
       let failures = 0, streak = 0, timeouts = 0, tests = null, afterTests = false
       for (const {root} of current) {
         if (root.callId && seen.has(root.callId)) continue
         if (root.callId) seen.add(root.callId)
         const fact = resultFact(root)
         if (fact.failed) { failures++; streak++ } else streak = 0
+        if (root.name!=='todo_write') {
+          same=fact.signature==null?0:prior===fact.signature?same+1:1
+          prior=fact.signature
+        }
         if (fact.timeout) timeouts++
         if (fact.file) {
           if (tests) afterTests = true
-          if (!files.get(fact.file.path)?.created) files.set(fact.file.path, fact.file)
+          const old=files.get(fact.file.path)
+          const file={...fact.file,created:!!old?.created||fact.file.created}
+          if(old?.hunks)file.hunks=old.hunks+(file.hunks||0)
+          files.set(file.path,file)
         }
         if (fact.testRun) {
+          testFailed=fact.failed || (!fact.tests && !!tests?.abnormal)
           tests = fact.tests ? { ...fact.tests, abnormal: fact.failed } : null
           afterTests = false
         }
       }
       if (!files.size && !failures && !tests) return null
-      return { files: Array.from(files.values()).slice(0, 60), count: files.size, failures, streak, timeouts, tests, afterTests }
+      return { same, testFailed, files: Array.from(files.values()).slice(0, 60), count: files.size, failures, streak, timeouts, tests, afterTests }
     }
 
     function requiresReview(view) {
       const e = view.evidence
-      return !!(e?.tests?.abnormal || e?.afterTests || e?.streak || view.subagents?.some(sa => sa.status === 'failed'))
+      return !!(e?.same>=3 || e?.testFailed || (e?.count&&!e.tests) || e?.tests?.abnormal || e?.afterTests || e?.streak || view.subagents?.some(sa => sa.status === 'failed'))
     }
 
     function evidenceAdvice(e, t) {
       if (!e) return ''
-      if (e.tests?.abnormal) return t('fixTests')
+      if (e.same>=3) return tr('同一操作出现相同错误，请先检查原因再重试。','Repeated identical errors. Check the cause before retrying.')
+      if (e.tests?.abnormal||e.testFailed) return t('fixTests')
       if (e.streak >= 3) return t('repeatFailure')
       if (e.afterTests) return t('verifyAgain')
       if (e.streak) return t('checkFailure')
@@ -1002,16 +1217,42 @@ window.__ModuleLoader__.load({
         ...(e.count > e.files.length ? [t('fileLimit')] : []), ...(advice && includeAdvice ? [advice] : [])]
     }
 
-    function EvidencePanel({ evidence:e, t }) {
-      const alert = e.tests?.abnormal || e.streak > 0 || e.afterTests
+    function DiffView({useChat,turn,path}) {
+      // Only mounted on demand. Never return file bodies to the progress signal.
+      const diff=useChat(snapshot=>{
+        if (!snapshot?.nodes?.values || !Number.isFinite(turn))return ''
+        let text='', newest=turn
+        for(const node of snapshot.nodes.values()){
+          if(isUserChatNode(node)&&node.anchorSeq>turn)return ''
+          const root=node?.data?.root
+          if(!root||root.kind!=='tool-result'||!(node.anchorSeq>turn)||!Array.isArray(root.meta?.diffs))continue
+          if(resultFact(root).file?.path!==path||!(root.seq>=newest))continue
+          newest=root.seq
+          text=root.meta.diffs.slice(0,4).map(d=>{
+            const excerpt=value=>String(value??'').slice(0,1200)
+            return '− '+excerpt(d?.oldText)+'\n+ '+excerpt(d?.newText)
+          }).join('\n···\n')
+        }
+        return text
+      })
+      return h('pre',null,diff||tr('暂无改动片段','No excerpt available'))
+    }
+
+    function EvidencePanel({ evidence:e, t, useChat, turn }) {
+      const [path,select]=useState(null)
+      const alert = e.same>=3 || e.testFailed || e.tests?.abnormal || e.streak > 0 || e.afterTests
       const advice = evidenceAdvice(e,t)
       return h('details', { className:'pb-evidence', 'data-alert':String(!!alert), open:alert || undefined },
         h('summary', null, h('strong',null,t('outcomes')),
           h('span', null, evidenceSummary(e,t).slice(0,2).join(' · '))),
         e.tests && e.count > 0 && e.failures > 0 && h('small', null, evidenceSummary(e,t)[2]),
         advice && h('p',null,advice),
+        e.tests&&!alert&&e.tests.passed>0&&h('small',null,tr('最近一次已识别测试通过，范围以该命令为准。','Latest recognized tests passed within that run.')),
         e.files.map(file => h('div',{ key:file.path },
-          h('span',null,t(file.created ? 'createdFile' : 'editedFile')), h('code',null,file.path))),
+          h('span',null,t(file.created ? 'createdFile' : 'editedFile')), h('code',null,file.path),
+          file.hunks>0&&typeof useChat==='function'&&h('button',{type:'button',className:'pb-wp-btn',
+            onClick:()=>select(path===file.path?null:file.path)},path===file.path?tr('收起','Close'):tr('最近改动摘录','Latest edit excerpt')),
+          path===file.path&&h(DiffView,{useChat,turn,path}))),
         e.count > e.files.length && h('small',null,t('fileLimit')),
         h('small',null,t('observedOnly')))
     }
@@ -1178,6 +1419,7 @@ window.__ModuleLoader__.load({
         if (!store || typeof store.values !== 'function') return ''
         // Keep only the most recent candidates even for long, out-of-order chat stores.
         const results = []
+        const tools = []
         const writes = []
         const subagentCalls = []
         let latestUserSeq = -Infinity
@@ -1189,6 +1431,7 @@ window.__ModuleLoader__.load({
           if (node.kind === 'tool-call' && node.data && node.data.root) {
             const root = node.data.root
             const toolName = String(root.name || '')
+            if (root.phase==='start' && toolName && seq>latestUserSeq) tools.push({seq,name:toolName})
             if (root.kind === 'tool-result' && seq > latestUserSeq) results.push({seq, end:root.seq ?? seq, root})
             const raw = typeof root.argsRaw === 'string'
               ? root.argsRaw
@@ -1232,6 +1475,7 @@ window.__ModuleLoader__.load({
             title: extractSubagentTitleFromRaw(raw) || (preferChinese() ? '协作子任务' : 'Subagent task'),
           }))
         return JSON.stringify({
+          tools: Number.isFinite(latestUserSeq)?tools.filter(x=>x.seq>latestUserSeq).slice(-6).map(x=>x.name):[],
           evidence: collectEvidence(results,latestUserSeq),
           turnSeq: Number.isFinite(latestUserSeq) ? latestUserSeq : null,
           latestPlanRaw,
@@ -1288,6 +1532,7 @@ window.__ModuleLoader__.load({
           : EMPTY
         value = {
           latestPlan,
+          tools: parsed.tools,
           evidence: parsed.evidence,
           turnSeq: parsed.turnSeq,
           historyRounds: historyRounds.length > 0 ? historyRounds : EMPTY,
@@ -1364,6 +1609,11 @@ window.__ModuleLoader__.load({
       const turn = chatInfo.turnSeq ?? null
       // Session and turn changes must invalidate a buffered projection BEFORE
       // rendering. A previous plan is never the active plan of a new turn.
+      const liveAnchor=useMonitor(sessionKey,!!sessionKey&&!blank&&!sessionKey.startsWith('draft:')&&(!!props.panel||(running&&effectivePrefs.dockEnabled)),running,turn)
+      const monitor=liveAnchor?.monitor
+      const context=props.useProjection('contextPressure')
+      const used=context?.projectedTokens??context?.pressureTokens
+      const pressure=Number.isFinite(used)&&context?.contextWindow>0?Math.round(100*used/context.contextWindow):null
       const previous = frame.current
       const changed = !previous || previous.sessionKey !== sessionKey
       const reset = changed || (running && !previous.running) ||
@@ -1453,12 +1703,17 @@ window.__ModuleLoader__.load({
         const st = steps[i]
         const key = `${i}:${st.raw}`
         const rec = tm.stepTimes[key] || { startedAt: 0, finishedAt: 0 }
+        if (st.status === 'pending' || (st.status === 'in_progress' && rec.finishedAt)) {
+          rec.startedAt = rec.finishedAt = 0
+        }
         if (st.status === 'in_progress' && rec.startedAt === 0 && running && !stale) {
           rec.startedAt = nowMs
         } else if (st.status === 'completed' && rec.startedAt > 0 && rec.finishedAt === 0) {
           rec.finishedAt = nowMs
         }
         tm.stepTimes[key] = rec
+        st.startedAt = rec.startedAt
+        st.finishedAt = rec.finishedAt
         st.elapsedMs = rec.startedAt > 0
           ? ((rec.finishedAt > 0 ? rec.finishedAt : tm.finishedAt || nowMs) - rec.startedAt)
           : 0
@@ -1507,7 +1762,7 @@ window.__ModuleLoader__.load({
       const activeStep = activeIndex >= 0 ? steps[activeIndex] : null
       const prevDoneStep = lastCompletedIndex >= 0 ? steps[lastCompletedIndex] : null
       const nextPendingStep = nextPendingIndex >= 0 ? steps[nextPendingIndex] : null
-      const percent = total > 0 ? Math.round((done / total) * 100) : 0
+      const percent = total > 0 ? Math.min(done === total ? 100 : 99, Math.round((done / total) * 100)) : 0
 
       return {
         running,
@@ -1533,7 +1788,9 @@ window.__ModuleLoader__.load({
         evidence: blank || stale ? null : chatInfo.evidence,
         turn,
         changes,
-        quietMs,
+        monitor, pressure, agents:liveAnchor?.agents||EMPTY,
+        activity: running&&!stale ? activityLabel({running,approval:monitor?.approval,tools:chatInfo.tools?.length?chatInfo.tools:monitor?.tools}) : '',
+        quietMs: monitor?.approval ? 0 : monitor?.activityAt ? Math.min(quietMs,Math.max(0,nowMs-monitor.activityAt)) : quietMs,
         updatedAt: stale || !total ? null : updated,
         mode,
         isSingleMode,
@@ -1671,6 +1928,8 @@ window.__ModuleLoader__.load({
         running: view.running,
         lastObservedChange: view.updatedAt ? new Date(view.updatedAt).toISOString() : null,
         subagents: view.subagents,
+        reportedUsage:view.monitor?.usage||null,
+        contextPercent:view.pressure??null,
         recentChanges: view.changes,
         evidence: view.evidence || null,
         stale: view.stale,
@@ -1974,6 +2233,19 @@ window.__ModuleLoader__.load({
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pb-percent, .pb-duration {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pb-percent {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.pb-duration {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
 .pb-stale {
   flex: none;
   padding: 0 6px;
@@ -2082,7 +2354,7 @@ window.__ModuleLoader__.load({
   flex-direction: column;
   gap: 2px;
   max-height: 176px;
-  margin: 0;
+  margin: 0 0 6px;
   padding: 0 8px;
   overflow-y: auto;
   list-style: none;
@@ -2195,43 +2467,6 @@ window.__ModuleLoader__.load({
 .pb-quiet .pb-head {
   padding-bottom: 1px;
 }
-.pb-note-live {
-  display: block;
-  flex: none;
-  width: 6px;
-  height: 6px;
-  margin-top: 6px;
-  border-radius: 50%;
-  background: var(--dsw-alias-state-business-primary);
-  animation: pb-pulse 1.6s ease-out infinite;
-}
-.pb-note-body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 2px;
-  padding-left: 8px;
-  border-left: 2px solid var(--dsw-alias-border-l2);
-}
-.pb-line {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 18px;
-  overflow-wrap: anywhere;
-}
-.pb-line-run {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-}
-.pb-line-text {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.pb-line-strong {
-  color: var(--dsw-alias-label-primary);
-  font-weight: 500;
-}
 .pb-sr {
   position: absolute;
   width: 1px;
@@ -2245,7 +2480,7 @@ window.__ModuleLoader__.load({
 }
 @media (prefers-reduced-motion: reduce) {
   .pb-fill, .pb-step, .pb-chev svg { transition: none; }
-  .pb-live, .pb-dot, .pb-note-live { animation: none; }
+  .pb-live, .pb-dot { animation: none; }
 }
 `
 
@@ -2906,6 +3141,22 @@ window.__ModuleLoader__.load({
 .pb-evidence small { display:block; line-height:16px; font-size:11px; padding-top:5px; }
 .pb-resume input, .pb-resume pre { width:100%; padding:8px; margin:7px 0 0; font:inherit; background:transparent; color:var(--pb-ink); border:1px solid var(--pb-rule); border-radius:7px; }
 .pb-resume pre { max-height:180px; white-space:pre-wrap; overflow:auto; user-select:text; }
+
+.pb-metrics,.pb-drawer,.pb-saved { font-size:12px; color:var(--pb-muted); overflow-wrap:anywhere; }
+.pb-metrics,.pb-drawer { padding:9px 10px; border:1px solid var(--pb-rule); border-radius:10px; }
+.pb-metrics summary,.pb-saved summary { cursor:pointer; padding:3px 0; }
+.pb-metrics > summary span:last-child { margin-left:8px; color:var(--pb-ink); font-variant-numeric:tabular-nums; }
+.pb-metrics div,.pb-session { display:flex; justify-content:space-between; gap:8px; padding:5px 0; }
+.pb-metrics b { font-variant-numeric:tabular-nums; font-weight:500; color:var(--pb-ink); }
+.pb-session { background:none; color:var(--pb-ink); font:inherit; width:100%; border:0; border-bottom:1px solid var(--pb-rule); text-align:left; }
+.pb-session:not(:disabled) { cursor:pointer; }
+.pb-session:hover { color:var(--pb-accent); }
+.pb-session small { flex:none; }
+.pb-saved pre,.pb-evidence pre { max-height:240px; overflow:auto; font:12px/1.6 monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+.pb-drawer { max-height:340px; overflow:auto; }
+.pb-set-row input[type=number] { max-width:110px; font:inherit; background:transparent; color:inherit; }
+.pb-price-note { display:block; margin:2px 0 6px; color:var(--dsw-alias-label-secondary); font-size:11px; line-height:1.5; font-weight:400; }
+.pb-metrics b { text-align:right; min-width:0; }
 `
 
     // src/client/dock.js
@@ -2917,7 +3168,12 @@ window.__ModuleLoader__.load({
       const t = makeT(props)
       const [prefs] = useClientPrefs()
       const view = useWorkProgress(props, t, prefs)
-      const noteRef = useRef(null)
+      const priorRun=useRef(null)
+      useEffect(()=>{
+        if(prefs.autoSave && priorRun.current===props.sessionId && !view.running && view.interrupted)
+          saveCard(view,t,'',props.sessionId)
+        priorRun.current=view.running?props.sessionId:null
+      },[view.running,view.interrupted,props.sessionId,prefs.autoSave])
       const listRef = useRef(null)
       const [open, setOpen] = useState(() => !readCollapsedPref())
       const [copied, setCopied] = useState(false)
@@ -2965,7 +3221,7 @@ window.__ModuleLoader__.load({
         : (complete ? t('singleDoneTitle') : t('singleDefaultTitle'))
 
       let summary = ''
-      if (isSingleMode) {
+      if (isSingleMode && !open) {
         summary = complete
           ? formatCopy(t, 'dockSingleDone', '已完成 · {task}', { task: clip(singleTitle, COMPACT_LIMIT) })
           : formatCopy(t, 'dockSingleRunning', '单步 · {task}', { task: clip(singleTitle, COMPACT_LIMIT) })
@@ -2984,6 +3240,10 @@ window.__ModuleLoader__.load({
       else if (view.source === 'buffered') summary = t('source_buffered') + ' · ' + summary
 
       if (complete && requiresReview(view)) summary = t('reviewTitle')
+      const warning=budgetWarning(view.monitor,prefs,view.pressure)
+      if (view.monitor?.approval) summary=view.activity
+      else if (warning && !open) summary=warning
+      else if (total===0&&view.activity) summary=view.activity
       const barText = total > 0 ? `${done}/${total} · ${doneLabel}` : t('working')
 
       const copyOutline = () => {
@@ -3033,13 +3293,14 @@ window.__ModuleLoader__.load({
         },
         h('span', { className: 'pb-lead' }, h(BoardGlyph)),
         h('span', { className: 'pb-title' }, label),
-        isSingleMode && !stale ? h('span', { className: 'pb-single-pill' }, t('singleBadge')) : null,
+        isSingleMode && !open && !stale ? h('span', { className: 'pb-single-pill' }, t('singleBadge')) : null,
         stale ? h('span', { className: 'pb-stale' }, t('previous')) : null,
         h('span', {
           className: 'pb-count',
           'aria-live': 'polite',
           'aria-atomic': 'true',
         }, summary),
+        total > 0 ? h('span', { className: 'pb-percent' }, percent + '%') : null,
         h('span', { className: 'pb-chev' }, h(ChevronGlyph, { open }))),
       openSidebarButton,
       copyButton)
@@ -3074,6 +3335,10 @@ window.__ModuleLoader__.load({
           ordinal: String(idx + 1),
           title: `${ph.phaseName} · ${ph.summary}`,
           detail: `${ph.done}/${ph.total}`,
+          // Wall time, not a sum: steps in a phase can overlap.
+          elapsedMs: ph.status === 'completed' && ph.steps.every(st => st.finishedAt > 0)
+            ? Math.max(...ph.steps.map(st => st.finishedAt)) - Math.min(...ph.steps.map(st => st.startedAt))
+            : 0,
           status: ph.status,
           active: ph.status === 'in_progress',
           flagged: ph.flagged > 0 && ph.status !== 'completed',
@@ -3083,12 +3348,13 @@ window.__ModuleLoader__.load({
           ordinal: String(index + 1),
           title: step.title,
           detail: step.detail,
+          elapsedMs: step.elapsedMs,
           status: step.status,
           active: step.status === 'in_progress',
           flagged: step.flagged,
         }))
 
-      const stepList = total > 1 && open
+      const stepList = total > 0 && open
         ? h('ul', { className: 'pb-steps', ref: listRef },
           dockRows.map(row => {
             const live = row.active && running && !stale
@@ -3107,38 +3373,21 @@ window.__ModuleLoader__.load({
                   : row.active ? h(ActiveGlyph, { live }) : h(PendingGlyph)),
               h('span', { className: 'pb-label-wrap' },
                 h('span', { className: 'pb-label' }, row.title),
+                live && view.activity && view.activeCount===1 && !view.monitor?.approval
+                  ? h('span',{className:'pb-subdetail'},view.activity) : null,
                 row.detail ? h('span', { className: 'pb-subdetail' }, row.detail) : null),
+              row.status === 'completed' && row.elapsedMs > 0
+                ? h('time', { className: 'pb-duration', dateTime: 'PT' + row.elapsedMs / 1000 + 'S' },
+                  formatDuration(row.elapsedMs) || '<1s')
+                : null,
               live
                 ? h('span', { className: 'pb-chip' }, t('statusActive'))
                 : h('span', { className: 'pb-sr' }, t(statusKey[row.status] || 'statusPending'))))
           }))
         : null
 
-      let taskLine = ''
-      if (isSingleMode) {
-        taskLine = complete ? singleTitle : (running ? singleTitle : t('idleLine'))
-      } else if (complete && !running) {
-        taskLine = formatCopy(t, 'dockAllDone', '全部 {total} 项任务已完成', { total })
-      } else if (!running) {
-        taskLine = t('idleLine')
-      } else if (activeStep) {
-        taskLine = activeStep.title
-      } else if (view.nextPendingStep) {
-        taskLine = formatCopy(t, 'nextUpStep', '待执行 · 第 {n}/{total} 步', {
-          n: view.nextPendingStep.index + 1,
-          total,
-        }) + ' · ' + view.nextPendingStep.title
-      } else {
-        taskLine = t('thinkingNow')
-      }
-
-      if (complete && requiresReview(view)) taskLine = evidenceAdvice(view.evidence,t) || t('needsReview')
-      const note = open && total > 0
-        ? h('div', { className: 'pb-note' },
-          h('div', { className: 'pb-note-body', ref: noteRef },
-            h('div', { className: 'pb-line pb-line-strong pb-line-run' },
-              running && !complete ? h('span', { className: 'pb-note-live', 'aria-hidden': true }) : null,
-              h('span', { className: 'pb-line-text' }, taskLine))))
+      const note = open && complete && requiresReview(view)
+        ? h('div', { className: 'pb-note' }, evidenceAdvice(view.evidence,t) || t('needsReview'))
         : null
 
       return h('section', {
@@ -3150,6 +3399,8 @@ window.__ModuleLoader__.load({
       head,
       bar,
       stepList,
+      open && (warning || (view.activeCount>1&&view.activity&&!view.monitor?.approval)) &&
+        h('div',{className:'pb-note'},warning||view.activity),
       note)
     }
 
@@ -3244,9 +3495,11 @@ window.__ModuleLoader__.load({
     function BoardPanel(props) {
       const t = makeT(props)
       const [prefs, updatePrefs] = useClientPrefs()
-      const view = useWorkProgress(props, t, prefs)
+      const view = useWorkProgress({...props,panel:true}, t, prefs)
       const sessionKey = props && props.sessionId !== undefined ? String(props.sessionId) : ''
 
+      const [drawer,showDrawer]=useState('')
+      const [savedMsg,savedFeedback]=useState('')
       const [more, setMore] = useState(false)
       const [filtersOpen, setFiltersOpen] = useState(false)
       const menuRef = useRef(null)
@@ -3372,6 +3625,8 @@ window.__ModuleLoader__.load({
       const evidence = view.evidence
       const hasResults = !empty || !!evidence
       const needsCheck = requiresReview(view)
+      const warning=budgetWarning(view.monitor,prefs,view.pressure)
+      useEffect(()=>{savedFeedback('');showDrawer('')},[sessionKey,view.turn])
       const reviewCountForSound = needsCheck && complete
       // Subtle Web Audio cues on genuine live transitions (opt-in, never fires on history/reload).
       useEffect(() => {
@@ -3523,7 +3778,7 @@ window.__ModuleLoader__.load({
         const isActive = step.status === 'in_progress'
         const isInspected = inspectedIdx === step.index
         const isCursor = visiblePos === safeCursor
-        const stepElapsed = formatDuration(step.elapsedMs)
+        const stepElapsed = formatDuration(step.elapsedMs) || (step.status==='completed'&&step.elapsedMs>0?'<1s':'')
 
 
         return h('li', {
@@ -3613,6 +3868,12 @@ window.__ModuleLoader__.load({
             h('button', { type:'button', className:'pb-wp-btn', title:t('more'), 'aria-label':t('more'),
               'aria-expanded':more, onClick:()=>setMore(!more) }, h(PanelIcon, {name:'more'})),
             more && h('div', {className:'pb-menu'},
+              [['overview',tr('会话总览','Sessions')],['saved',tr('接续快照','Handoffs')]].map(([key,text])=>
+                h('button',{key,type:'button',className:'pb-wp-btn',onClick:()=>{showDrawer(key);setMore(false)}},text)),
+              !empty&&!view.stale&&!historyOpen&&h('button',{type:'button',className:'pb-wp-btn',onClick:()=>{
+                savedFeedback(saveCard(view,t,goal,sessionKey)?tr('已保存到本机','Saved locally'):t('errorNotice'))
+                setMore(false);showDrawer('saved')
+              }},tr('保存本轮快照','Save this turn')),
               h('button', {type:'button', className:'pb-wp-btn', 'aria-pressed':prefs.soundEnabled, onClick:()=>{
                 updatePrefs({soundEnabled:!prefs.soundEnabled})
                 if (!prefs.soundEnabled) playCue('completed')
@@ -3622,6 +3883,11 @@ window.__ModuleLoader__.load({
               h(CopyGlyph), jsonCopyState === 'copied' ? t('copied') : jsonCopyState === 'error' ? t('errorNotice') : t('copyJsonTitle')),
               !empty && !historyOpen && h('small',null,t('source_' + view.source)))))),
 
+      drawer&&h('section',{className:'pb-drawer'},
+        h('button',{type:'button',className:'pb-wp-btn',onClick:()=>showDrawer('')},'× '+tr('收起','Close')),
+        drawer==='overview'?h(Overview,{id:sessionKey}):h('div',null,
+          h('small',{role:'status'},savedMsg),h(SavedList,{t}))),
+      !historyOpen&&(warning||view.activity)&&h('p',{className:'pb-wp-note'},[view.activity,warning].filter(Boolean).join(' · ')),
       reviewCount > 0 && !historyOpen && h('button', {
         type: 'button', className: 'pb-review', onClick: revealProblems, title: t('reviewStep'),
       }, h('strong', null, tx('attention', 'Review {n}', { n: reviewCount })),
@@ -3742,11 +4008,13 @@ window.__ModuleLoader__.load({
           h('span', { className: 'pb-wp-subdot', 'aria-hidden': 'true' }),
           h('span', { className: 'pb-wp-subtitle', title: sa.title }, sa.title),
           h('span', { className: 'pb-wp-substatus' },
+            formatDuration(view.agents.find(a=>a.id===sa.id)?.elapsedMs)||null,' ',
             sa.status === 'completed'
               ? tx('subagentDone', '已完成')
               : (sa.status === 'failed' ? tx('subagentFailed', '异常') : tx('subagentRunning', '运行中'))))))),
 
-      !historyOpen && evidence && h(EvidencePanel, { evidence, t, key: view.turn }),
+      !historyOpen && evidence && h(EvidencePanel, { evidence, t, useChat:props.useChat, turn:view.turn, key: view.turn }),
+      !historyOpen && view.monitor && h(Usage,{view}),
       !historyOpen && view.changes.length > 0 && h('details', { className: 'pb-changes' },
         h('summary', null, t('changes')),
         view.changes.map((change, index) => h('div', { key: index },
@@ -3910,6 +4178,18 @@ window.__ModuleLoader__.load({
           h('p', { className: 'pb-set-desc' }, tx('settingsDesc', '配置工作台展示、轻提示音与 Host 端大纲规范。'))),
         h('div', { className: 'pb-set-card' },
           h('h3', { className: 'pb-set-cardhead' }, tx('settingsUiCard', '界面与提示音（即时生效）')),
+          toggleRow(tr('后台通知','Background notifications'),tr('窗口在后台时提醒授权、阻塞和任务结束。仅在 DSH 打开时有效。','While DSH is open and hidden. Approval, blocked and end alerts.'),prefs.notifications,async v=>{
+            if(!v) return updatePrefs({notifications:false})
+            try{
+              if(typeof Notification!=='undefined'&&await Notification.requestPermission()==='granted'){
+                updatePrefs({notifications:true});return
+              }
+            }catch{}
+            setStatusMsg(tr('当前环境不允许系统通知','System notifications are unavailable'))
+          }),
+          toggleRow(tr('自动保存未完成任务','Save incomplete turns'),tr('本机最多 12 份，包含任务和文件路径。可在更多菜单删除。','Up to 12 local copies, including tasks and paths. Remove via More.'),prefs.autoSave,v=>updatePrefs({autoSave:v})),
+          h('label',{className:'pb-set-row'},tr('本轮 Token 提醒值（0 关闭）','Turn token alert (0 off)'),
+            h('input',{type:'number',min:0,max:1000000000,step:1,value:prefs.tokenLimit,onChange:e=>updatePrefs({tokenLimit:Math.min(1e9,Math.max(0,Math.floor(Number(e.target.value)||0)))})})),
           toggleRow(tx('prefDock', '显示输入框上方轻量进度条'), tx('prefDockHint', ''), prefs.dockEnabled, v => updatePrefs({ dockEnabled: v })),
           toggleRow(tx('prefPrev', '保留上一轮任务大纲'), tx('prefPrevHint', ''), prefs.showPrevious, v => updatePrefs({ showPrevious: v })),
           toggleRow(tx('prefAutoGroup', '长动作清单自动归组'), tx('prefAutoGroupHint', ''), prefs.autoGroupActions, v => updatePrefs({ autoGroupActions: v })),
@@ -3966,6 +4246,7 @@ window.__ModuleLoader__.load({
       return {
         name: 'progress-board',
         inject: ['slots', 'locale'],
+        money, activityLabel, budgetWarning, overviewStatus, savedCards, saveCard, Usage, Overview,
         HistoryView,
         SettingsPage,
         summarizeStep,
@@ -3991,6 +4272,7 @@ window.__ModuleLoader__.load({
               return () => {}
             }
           }
+          ctx.effect(installAlerts)
           ctx.effect(() => registerDictionary('en', DICT.en))
           ctx.effect(() => registerDictionary('zh', DICT.zh))
           readLocale = () => {
@@ -4002,6 +4284,11 @@ window.__ModuleLoader__.load({
           }
 
           if (typeof ctx.inject === 'function') {
+            ctx.inject(['uiWorkspace'], scope=>{
+              if(typeof scope.uiWorkspace?.openSession!=='function')return
+              jumpSession=id=>scope.uiWorkspace.openSession(id)
+              scope.effect(()=>()=>{jumpSession=null})
+            })
             ctx.inject(['sidebarRightTabs', 'sidebarRight'], scope => {
               const tabs = scope.sidebarRightTabs
               const sidebar = scope.sidebarRight

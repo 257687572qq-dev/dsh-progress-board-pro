@@ -221,19 +221,20 @@ const board = render(entry.children[0].type, entry.children[0].props)
 const rowTexts = texts(find(board, 'pb-steps'))
 check('plan rows are rendered', rowTexts.length === 9, rowTexts.length)
 check('rows are numbered', ['1', '2', '3'].every((n) => rowTexts.includes(n)), rowTexts)
-check('summary line is the task name alone', JSON.stringify(texts(find(board, 'pb-note-body'))) === JSON.stringify([TASK]), texts(find(board, 'pb-note-body')))
+check('expanded dock shows percent without repeating the active step', texts(find(board,'pb-percent')).join('') === '33%' && !find(board,'pb-note') && texts(board).filter(v=>v===TASK).length===1)
+check('unknown completed time stays empty', !find(board,'pb-duration'))
 check('no tool names leak into the board', !texts(board).some((value) => value.startsWith('执行命令') || value.startsWith('修改文件')))
 check('progress bar reports counts', find(board, 'pb-bar').props['aria-valuetext'] === '1/3 · 已完成', find(board, 'pb-bar').props['aria-valuetext'])
 
 const idle = render(entry.children[0].type, { ...entry.children[0].props, useSession: (s) => s({ running: false }) })
-check('idle turn says so', JSON.stringify(texts(find(idle, 'pb-note-body'))) === JSON.stringify(['本轮暂无进行中的动作']), texts(find(idle, 'pb-note-body')))
+check('idle dock keeps the rows without an extra footer', !!find(idle,'pb-steps') && !find(idle,'pb-note'))
 
 const allDoneDock = render(entry.children[0].type, {
   ...entry.children[0].props,
   useProjection: () => plan.map(it => ({ ...it, status: 'completed' })),
   useSession: (s) => s({ running: false }),
 })
-check('all-done dock reports completion instead of idle', texts(find(allDoneDock, 'pb-note-body')).join('').includes('全部 3 项任务已完成'), texts(find(allDoneDock, 'pb-note-body')))
+check('completed dock displays 100% without another summary', texts(find(allDoneDock,'pb-percent')).join('')==='100%' && !find(allDoneDock,'pb-note'))
 
 const reopened = render(entry.children[0].type, { ...entry.children[0].props, useProjection: () => null, useSession: f => f({running:false}) })
 check('outline is recovered from the conversation', texts(find(reopened, 'pb-steps')).length === 9, texts(find(reopened, 'pb-steps')).length)
@@ -807,6 +808,22 @@ check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') 
   try {
     let time = 100000
     Date.now = () => time
+    const timedDock = (states, keep=true) => render(entry.children[0].type, {
+      ...entry.children[0].props, sessionId:'dock-clock', useSession:f=>f({running:true}),
+      useProjection:()=>states.map((status,i)=>({content:'步骤'+i,status})),
+    },keep)
+    const active='in_progress', done='completed', pending='pending'
+    const parallel = timedDock([active,active,pending],false)
+    check('parallel rows omit duplicate footer', !find(parallel,'pb-note') && texts(parallel).includes('0%'))
+    time+=4500
+    const firstDone=timedDock([done,active,pending])
+    check('completed row displays its duration', texts(firstDone).includes('4s'))
+    time+=3000
+    const bothDone=timedDock([done,done,pending])
+    check('parallel durations freeze separately', texts(bothDone).includes('4s') && texts(bothDone).includes('7s'))
+    timedDock([active,done,pending])
+    time+=400
+    check('reopened short task gets fresh time', texts(timedDock([done,done,pending])).includes('<1s'))
     const stages = n => Array.from({length:5},(_,i)=>({content:'阶段'+i,status:i<n?'completed':i===n?'in_progress':'pending'}))
     cueFrame(stages(1),true,false,'clock')
     time += 5000
@@ -859,6 +876,55 @@ check('styles ship the history and cue rules', code.includes('.pb-wp-histcard') 
     },
   }, { persistConfig: false, stepThreshold: 2 })
 
+  const {monitorState,monitorEvent,monitorView,peakRate}=await import('../src/host/monitor.js')
+  const bj=clock=>Date.parse('2026-12-15T'+clock+':00+08:00')
+  check('Beijing peak boundaries', ['09:00','11:59','14:00','17:59'].every(k=>peakRate(bj(k))) &&
+    ['08:59','12:00','13:59','18:00'].every(k=>peakRate(bj(k))===false))
+  check('holidays and weekends are off peak', ['2026-10-01','2026-12-19','2027-02-08'].every(d=>peakRate(Date.parse(d+'T10:00:00+08:00'))===false))
+  check('unknown calendar and timestamp cannot produce charges',peakRate(0)===null&&peakRate(Date.UTC(2028,0,3))===null)
+  const meter=monitorState()
+  const usage={inputTokens:1000000,outputTokens:1000000,cacheReadTokens:1000000,cacheWriteTokens:0,reasoningTokens:34}
+  const sample=(step,model='deepseek-flash',data=usage)=>({step,usage:data,message:{source:{model,provider:'deepseek-account'}}})
+  const send=(type,data={},at=bj('12:02'))=>monitorEvent(meter,type,data,at)
+  const report=()=>monitorView(meter,true)
+  send('step/start',{},bj('11:59'))
+  send('assistant/message',sample(1))
+  check('peak request finishing off peak uses start time',report().usage.cny===10.04)
+  send('assistant/message',sample(1))
+  check('repeated settlement and reasoning are not counted twice',report().usage.total===3000000&&report().usage.requests===1)
+  send('step/start')
+  send('assistant/message',sample(2,'deepseek-v4-pro'))
+  check('mixed rates aggregate by request before rounding',report().usage.cny===28.19&&mod.money(report().usage.cny)==='¥28.1900')
+  send('llm/retry-started')
+  send('assistant/message',sample(2))
+  check('retry is counted once',report().usage.requests===3&&report().retries===1&&report().usage.cny===33.21)
+  send('assistant/message',sample(3,'unknown'))
+  check('unpriced model suppresses misleading total',report().usage.cny===null&&mod.money(null)==='')
+  send('assistant/message',sample(3,'deepseek-flash',{inputTokens:4,outputTokens:2}))
+  check('missing cache information does not imply no cache',report().usage.cny===null)
+  send('tool/call',{callId:2,name:'write',arguments:'SECRET'})
+  send('approval/asked',{id:1})
+  check('pending permission overrides tool activity',mod.activityLabel(report()).includes('授权')&&!JSON.stringify(report()).includes('SECRET'))
+  send('approval/decided',{id:1})
+  check('approval resolution resumes tool activity',mod.activityLabel(report()).includes('写入'))
+  send('tool/result',{message:{source:{callId:2}}})
+  check('native tool result clears activity',report().tools.length===0)
+  check('context and token alerts are independent',!!mod.budgetWarning(report(),{tokenLimit:100},0)&&!!mod.budgetWarning(null,{tokenLimit:0},90))
+  check('no charge reported for invalid amount',mod.money(NaN)===''&&mod.money(0.000001)==='<¥0.0001')
+  const repeat=facts([boundary,...[3,4,5].map(i=>run(i,'npm test','failed: bad import [x]\n[exit code: 1]'))])
+  check('same error detected without exporting error text',repeat.same===3&&!JSON.stringify(repeat).includes('bad import'))
+  const nativeDiff=resultNode(4,'edit',{file_path:'a.ts'})
+  nativeDiff.data.root.meta={diffs:[{oldText:'PRIVATE BEFORE',newText:'PRIVATE AFTER'}]}
+  const diffFacts=facts([boundary,nativeDiff])
+  check('diff contents excluded from derived facts',diffFacts.files[0].hunks===1&&!JSON.stringify(diffFacts).includes('PRIVATE'))
+  const noop=resultNode(5,'write',{file_path:'a.ts'})
+  noop.data.root.meta={operation:'update',diffs:[]}
+  check('unchanged overwrite is not a change',facts([boundary,noop])===null)
+  const archiveView={steps:[{raw:'test'}],total:1,done:0,shown:[{content:'test',status:'pending'}],turn:5,source:'live',subagents:[]}
+  for(let n=0;n<14;n++)mod.saveCard(archiveView,k=>k,'goal '+n,'QA'+n)
+  check('bounded local snapshots across sessions',mod.savedCards().length===12&&mod.savedCards()[0].id==='QA13')
+  check('historical snapshot cannot overwrite live state',!mod.saveCard({...archiveView,stale:true},k=>k,'','QA13'))
+  check('overview distinguishes approval',mod.overviewStatus({monitor:{approval:true},board:{summary:{}}})==='approval')
   const anchorSvc = providedServices.get('progressAnchor')
   check('provides read-only progressAnchor Cordis service (v1)', Boolean(anchorSvc) && anchorSvc.version === 1)
   v31Handlers.get('session/event')(v31Session, { seq: 1, type: 'turn/start', data: { turn: 1 }, timestamp: 1000 })

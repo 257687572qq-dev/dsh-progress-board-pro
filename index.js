@@ -1,9 +1,10 @@
+import { monitorState, monitorEvent, monitorView } from './src/host/monitor.js'
 // DSH host entry. Observes native plans and never writes completion events.
 import { createConfigStore } from './src/host/config.js'
 export { DEFAULT_CONFIG, normalizeConfig } from './src/host/config.js'
 
 export const name = 'progress-board'
-export const HOST_VERSION = '4.0.0'
+export const HOST_VERSION = '4.5.0'
 export const ANCHOR_VERSION = 1
 
 export const ROUTES = Object.freeze({
@@ -83,6 +84,7 @@ function formatReminderSummary(todos) {
 function createEmptyState() {
   return {
     lastSeq: -1,
+    monitor: monitorState(),
     openTurn: null,
     openStep: null,
     turnStartedAt: 0,
@@ -122,14 +124,14 @@ function resetForTurn(state, turn, atMs = Date.now()) {
   state.subagents = new Map()
 }
 
-function eventTimestamp(event) {
-  const raw = event?.timestamp ?? event?.ts ?? event?.at ?? event?.data?.timestamp
+function eventTimestamp(event, fallback=Date.now()) {
+  const raw = event?.time ?? event?.timestamp ?? event?.ts ?? event?.at ?? event?.data?.timestamp
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw
   if (typeof raw === 'string') {
     const parsed = Date.parse(raw)
     if (Number.isFinite(parsed) && parsed > 0) return parsed
   }
-  return Date.now()
+  return fallback
 }
 
 function advanceState(state, event) {
@@ -138,12 +140,18 @@ function advanceState(state, event) {
     if (event.seq <= state.lastSeq) return
     state.lastSeq = event.seq
   }
-  const atMs = eventTimestamp(event)
+  const observedAt = eventTimestamp(event,0)
+  const atMs = observedAt || Date.now()
+  if (event.type === 'turn/start') state.monitor = monitorState()
+  monitorEvent(state.monitor,event.type,event.data || {},observedAt)
   switch (event.type) {
     case 'turn/start':
       resetForTurn(state, event.data?.turn ?? null, atMs)
       break
     case 'turn/end':
+      for (const agent of state.subagents.values()) {
+        if (agent.status === 'running') { agent.status = 'stopped'; agent.endedAt = atMs }
+      }
       state.openTurn = null
       state.openStep = null
       state.updatedAt = atMs
@@ -356,6 +364,7 @@ export function buildProgressAnchor(sessionId, state, todos, nowMs = Date.now())
     version: ANCHOR_VERSION,
     source: 'dsh-progress-board-pro',
     sessionId: String(sessionId || ''),
+    label: String(list[0]?.content||'').slice(0,60),
     revision: Number(state?.revision || 0),
     updatedAt,
     board: {
@@ -375,6 +384,8 @@ export function buildProgressAnchor(sessionId, state, todos, nowMs = Date.now())
       todoTotal: total,
     },
     subagents,
+    monitor: monitorView(state?.monitor, !stopped),
+    agents: subList.slice(-8).map(s => ({id:s.callId,status:s.status,elapsedMs:Math.max(0,(s.endedAt||nowMs)-s.startedAt)})),
     userEdits: [],
     persistent: false,
     slotTrail: null,

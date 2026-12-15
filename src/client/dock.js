@@ -6,7 +6,12 @@ function ProgressBoard(props) {
   const t = makeT(props)
   const [prefs] = useClientPrefs()
   const view = useWorkProgress(props, t, prefs)
-  const noteRef = useRef(null)
+  const priorRun=useRef(null)
+  useEffect(()=>{
+    if(prefs.autoSave && priorRun.current===props.sessionId && !view.running && view.interrupted)
+      saveCard(view,t,'',props.sessionId)
+    priorRun.current=view.running?props.sessionId:null
+  },[view.running,view.interrupted,props.sessionId,prefs.autoSave])
   const listRef = useRef(null)
   const [open, setOpen] = useState(() => !readCollapsedPref())
   const [copied, setCopied] = useState(false)
@@ -54,7 +59,7 @@ function ProgressBoard(props) {
     : (complete ? t('singleDoneTitle') : t('singleDefaultTitle'))
 
   let summary = ''
-  if (isSingleMode) {
+  if (isSingleMode && !open) {
     summary = complete
       ? formatCopy(t, 'dockSingleDone', '已完成 · {task}', { task: clip(singleTitle, COMPACT_LIMIT) })
       : formatCopy(t, 'dockSingleRunning', '单步 · {task}', { task: clip(singleTitle, COMPACT_LIMIT) })
@@ -73,6 +78,10 @@ function ProgressBoard(props) {
   else if (view.source === 'buffered') summary = t('source_buffered') + ' · ' + summary
 
   if (complete && requiresReview(view)) summary = t('reviewTitle')
+  const warning=budgetWarning(view.monitor,prefs,view.pressure)
+  if (view.monitor?.approval) summary=view.activity
+  else if (warning && !open) summary=warning
+  else if (total===0&&view.activity) summary=view.activity
   const barText = total > 0 ? `${done}/${total} · ${doneLabel}` : t('working')
 
   const copyOutline = () => {
@@ -122,13 +131,14 @@ function ProgressBoard(props) {
     },
     h('span', { className: 'pb-lead' }, h(BoardGlyph)),
     h('span', { className: 'pb-title' }, label),
-    isSingleMode && !stale ? h('span', { className: 'pb-single-pill' }, t('singleBadge')) : null,
+    isSingleMode && !open && !stale ? h('span', { className: 'pb-single-pill' }, t('singleBadge')) : null,
     stale ? h('span', { className: 'pb-stale' }, t('previous')) : null,
     h('span', {
       className: 'pb-count',
       'aria-live': 'polite',
       'aria-atomic': 'true',
     }, summary),
+    total > 0 ? h('span', { className: 'pb-percent' }, percent + '%') : null,
     h('span', { className: 'pb-chev' }, h(ChevronGlyph, { open }))),
   openSidebarButton,
   copyButton)
@@ -163,6 +173,10 @@ function ProgressBoard(props) {
       ordinal: String(idx + 1),
       title: `${ph.phaseName} · ${ph.summary}`,
       detail: `${ph.done}/${ph.total}`,
+      // Wall time, not a sum: steps in a phase can overlap.
+      elapsedMs: ph.status === 'completed' && ph.steps.every(st => st.finishedAt > 0)
+        ? Math.max(...ph.steps.map(st => st.finishedAt)) - Math.min(...ph.steps.map(st => st.startedAt))
+        : 0,
       status: ph.status,
       active: ph.status === 'in_progress',
       flagged: ph.flagged > 0 && ph.status !== 'completed',
@@ -172,12 +186,13 @@ function ProgressBoard(props) {
       ordinal: String(index + 1),
       title: step.title,
       detail: step.detail,
+      elapsedMs: step.elapsedMs,
       status: step.status,
       active: step.status === 'in_progress',
       flagged: step.flagged,
     }))
 
-  const stepList = total > 1 && open
+  const stepList = total > 0 && open
     ? h('ul', { className: 'pb-steps', ref: listRef },
       dockRows.map(row => {
         const live = row.active && running && !stale
@@ -196,38 +211,21 @@ function ProgressBoard(props) {
               : row.active ? h(ActiveGlyph, { live }) : h(PendingGlyph)),
           h('span', { className: 'pb-label-wrap' },
             h('span', { className: 'pb-label' }, row.title),
+            live && view.activity && view.activeCount===1 && !view.monitor?.approval
+              ? h('span',{className:'pb-subdetail'},view.activity) : null,
             row.detail ? h('span', { className: 'pb-subdetail' }, row.detail) : null),
+          row.status === 'completed' && row.elapsedMs > 0
+            ? h('time', { className: 'pb-duration', dateTime: 'PT' + row.elapsedMs / 1000 + 'S' },
+              formatDuration(row.elapsedMs) || '<1s')
+            : null,
           live
             ? h('span', { className: 'pb-chip' }, t('statusActive'))
             : h('span', { className: 'pb-sr' }, t(statusKey[row.status] || 'statusPending'))))
       }))
     : null
 
-  let taskLine = ''
-  if (isSingleMode) {
-    taskLine = complete ? singleTitle : (running ? singleTitle : t('idleLine'))
-  } else if (complete && !running) {
-    taskLine = formatCopy(t, 'dockAllDone', '全部 {total} 项任务已完成', { total })
-  } else if (!running) {
-    taskLine = t('idleLine')
-  } else if (activeStep) {
-    taskLine = activeStep.title
-  } else if (view.nextPendingStep) {
-    taskLine = formatCopy(t, 'nextUpStep', '待执行 · 第 {n}/{total} 步', {
-      n: view.nextPendingStep.index + 1,
-      total,
-    }) + ' · ' + view.nextPendingStep.title
-  } else {
-    taskLine = t('thinkingNow')
-  }
-
-  if (complete && requiresReview(view)) taskLine = evidenceAdvice(view.evidence,t) || t('needsReview')
-  const note = open && total > 0
-    ? h('div', { className: 'pb-note' },
-      h('div', { className: 'pb-note-body', ref: noteRef },
-        h('div', { className: 'pb-line pb-line-strong pb-line-run' },
-          running && !complete ? h('span', { className: 'pb-note-live', 'aria-hidden': true }) : null,
-          h('span', { className: 'pb-line-text' }, taskLine))))
+  const note = open && complete && requiresReview(view)
+    ? h('div', { className: 'pb-note' }, evidenceAdvice(view.evidence,t) || t('needsReview'))
     : null
 
   return h('section', {
@@ -239,6 +237,8 @@ function ProgressBoard(props) {
   head,
   bar,
   stepList,
+  open && (warning || (view.activeCount>1&&view.activity&&!view.monitor?.approval)) &&
+    h('div',{className:'pb-note'},warning||view.activity),
   note)
 }
 

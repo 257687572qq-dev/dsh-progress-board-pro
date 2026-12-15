@@ -121,6 +121,8 @@ function planJsonSnapshot(view, sessionId, t) {
     running: view.running,
     lastObservedChange: view.updatedAt ? new Date(view.updatedAt).toISOString() : null,
     subagents: view.subagents,
+    reportedUsage:view.monitor?.usage||null,
+    contextPercent:view.pressure??null,
     recentChanges: view.changes,
     evidence: view.evidence || null,
     stale: view.stale,

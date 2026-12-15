@@ -39,6 +39,11 @@ function useWorkProgress(props, t, prefs) {
   const turn = chatInfo.turnSeq ?? null
   // Session and turn changes must invalidate a buffered projection BEFORE
   // rendering. A previous plan is never the active plan of a new turn.
+  const liveAnchor=useMonitor(sessionKey,!!sessionKey&&!blank&&!sessionKey.startsWith('draft:')&&(!!props.panel||(running&&effectivePrefs.dockEnabled)),running,turn)
+  const monitor=liveAnchor?.monitor
+  const context=props.useProjection('contextPressure')
+  const used=context?.projectedTokens??context?.pressureTokens
+  const pressure=Number.isFinite(used)&&context?.contextWindow>0?Math.round(100*used/context.contextWindow):null
   const previous = frame.current
   const changed = !previous || previous.sessionKey !== sessionKey
   const reset = changed || (running && !previous.running) ||
@@ -128,12 +133,17 @@ function useWorkProgress(props, t, prefs) {
     const st = steps[i]
     const key = `${i}:${st.raw}`
     const rec = tm.stepTimes[key] || { startedAt: 0, finishedAt: 0 }
+    if (st.status === 'pending' || (st.status === 'in_progress' && rec.finishedAt)) {
+      rec.startedAt = rec.finishedAt = 0
+    }
     if (st.status === 'in_progress' && rec.startedAt === 0 && running && !stale) {
       rec.startedAt = nowMs
     } else if (st.status === 'completed' && rec.startedAt > 0 && rec.finishedAt === 0) {
       rec.finishedAt = nowMs
     }
     tm.stepTimes[key] = rec
+    st.startedAt = rec.startedAt
+    st.finishedAt = rec.finishedAt
     st.elapsedMs = rec.startedAt > 0
       ? ((rec.finishedAt > 0 ? rec.finishedAt : tm.finishedAt || nowMs) - rec.startedAt)
       : 0
@@ -182,7 +192,7 @@ function useWorkProgress(props, t, prefs) {
   const activeStep = activeIndex >= 0 ? steps[activeIndex] : null
   const prevDoneStep = lastCompletedIndex >= 0 ? steps[lastCompletedIndex] : null
   const nextPendingStep = nextPendingIndex >= 0 ? steps[nextPendingIndex] : null
-  const percent = total > 0 ? Math.round((done / total) * 100) : 0
+  const percent = total > 0 ? Math.min(done === total ? 100 : 99, Math.round((done / total) * 100)) : 0
 
   return {
     running,
@@ -208,7 +218,9 @@ function useWorkProgress(props, t, prefs) {
     evidence: blank || stale ? null : chatInfo.evidence,
     turn,
     changes,
-    quietMs,
+    monitor, pressure, agents:liveAnchor?.agents||EMPTY,
+    activity: running&&!stale ? activityLabel({running,approval:monitor?.approval,tools:chatInfo.tools?.length?chatInfo.tools:monitor?.tools}) : '',
+    quietMs: monitor?.approval ? 0 : monitor?.activityAt ? Math.min(quietMs,Math.max(0,nowMs-monitor.activityAt)) : quietMs,
     updatedAt: stale || !total ? null : updated,
     mode,
     isSingleMode,

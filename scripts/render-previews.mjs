@@ -32,6 +32,21 @@ try {
       locale: {getLocale: () => ({active: window.language || 'zh'}), register: () => () => {}},
       effect: f => f(), inject: (_, f) => f({...ctx, sidebarRightTabs:{register(){}}}),
     }
+    // Never use OS notifications or a live account in this fixture.
+    window.alerts=[]
+    window.Notification=class {
+      static permission='granted'
+      constructor(text){window.alerts.push(text)}
+    }
+    window.mockState='running'
+    window.fetch=async target=>{
+      const id=new URL(target,location.href).searchParams.get('sessionId')
+      if(id&&id!=='meter')return {ok:false}
+      const monitor={running:window.mockState!=='done',approval:window.mockState==='permission',tools:[],calls:3,retries:0,
+        usage:{input:2000,output:800,total:2800,cached:100,cny:0.010204,recent:[]}}
+      const anchor={sessionId:id||'other',board:{summary:{total:3,done:monitor.running?1:3}},monitor}
+      return {ok:true,json:async()=>id?anchor:{anchors:[anchor]}}
+    }
     window.plugin.apply(ctx)
     Object.defineProperty(navigator, 'clipboard', {value: {writeText: async value => { window.copied = value }}})
     const panel = ReactDOM.createRoot(document.querySelector('#panel'))
@@ -127,6 +142,27 @@ try {
   assert.doesNotMatch(await panel.innerText(),/测试账号|邮箱校验/)
   await page.evaluate(() => { window.language='en'; draw({sid:'en',stop:true}) })
   await page.getByText('Copy handoff',{exact:true}).waitFor()
+  await page.evaluate(()=>{
+    window.language='zh'
+    Object.defineProperty(document,'hidden',{configurable:true,value:true})
+    window.plugin.writeClientPrefs({notifications:true,autoSave:true,tokenLimit:2000})
+    draw({sid:'meter'})
+  })
+  await page.locator('.pb-metrics').waitFor()
+  assert.match(await panel.innerText(), /¥0.0102/)
+  assert.match(await panel.innerText(), /Token 提醒值/)
+  await page.locator('.pb-metrics summary').first().click()
+  await page.locator('.pb-price-note').waitFor()
+  await page.waitForTimeout(200)
+  assert.deepEqual(await page.evaluate(()=>window.alerts),[])
+  await page.evaluate(()=>{window.mockState='permission'})
+  await page.waitForFunction(()=>window.alerts.length===1,null,{timeout:11000})
+  assert.match(await page.evaluate(()=>window.alerts[0]),/授权/)
+  await page.evaluate(()=>{window.mockState='done';draw({sid:'meter',stop:true})})
+  await page.waitForFunction(()=>window.alerts.length===2,null,{timeout:11000})
+  assert.match(await page.evaluate(()=>window.alerts[1]),/勾选/)
+  assert.equal(await page.evaluate(()=>window.plugin.savedCards()[0]?.id),'meter')
+  await page.evaluate(()=>window.plugin.writeClientPrefs({notifications:false,autoSave:false}))
   assert.deepEqual(errors,[])
   console.log('PASS browser previews, dock, focus, review, copy, widths, session change and English')
 } finally {

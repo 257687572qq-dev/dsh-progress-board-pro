@@ -6,7 +6,7 @@ const file = path => new URL('../' + path, import.meta.url)
 const read = path => readFileSync(file(path), 'utf8').replace(/\r\n/g, '\n')
 const { version } = JSON.parse(read('package.json'))
 const names = [
-  'constants', 'distiller', 'preferences', 'evidence', 'history', 'progress', 'report',
+  'constants', 'distiller', 'preferences', 'monitor', 'evidence', 'history', 'progress', 'report',
   'icons', 'boundary', 'dock.css', 'panel.css', 'dock', 'history-view',
   'workbench', 'settings', 'register',
 ]

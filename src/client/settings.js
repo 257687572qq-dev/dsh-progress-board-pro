@@ -107,6 +107,18 @@ function SettingsPage(props) {
       h('p', { className: 'pb-set-desc' }, tx('settingsDesc', '配置工作台展示、轻提示音与 Host 端大纲规范。'))),
     h('div', { className: 'pb-set-card' },
       h('h3', { className: 'pb-set-cardhead' }, tx('settingsUiCard', '界面与提示音（即时生效）')),
+      toggleRow(tr('后台通知','Background notifications'),tr('窗口在后台时提醒授权、阻塞和任务结束。仅在 DSH 打开时有效。','While DSH is open and hidden. Approval, blocked and end alerts.'),prefs.notifications,async v=>{
+        if(!v) return updatePrefs({notifications:false})
+        try{
+          if(typeof Notification!=='undefined'&&await Notification.requestPermission()==='granted'){
+            updatePrefs({notifications:true});return
+          }
+        }catch{}
+        setStatusMsg(tr('当前环境不允许系统通知','System notifications are unavailable'))
+      }),
+      toggleRow(tr('自动保存未完成任务','Save incomplete turns'),tr('本机最多 12 份，包含任务和文件路径。可在更多菜单删除。','Up to 12 local copies, including tasks and paths. Remove via More.'),prefs.autoSave,v=>updatePrefs({autoSave:v})),
+      h('label',{className:'pb-set-row'},tr('本轮 Token 提醒值（0 关闭）','Turn token alert (0 off)'),
+        h('input',{type:'number',min:0,max:1000000000,step:1,value:prefs.tokenLimit,onChange:e=>updatePrefs({tokenLimit:Math.min(1e9,Math.max(0,Math.floor(Number(e.target.value)||0)))})})),
       toggleRow(tx('prefDock', '显示输入框上方轻量进度条'), tx('prefDockHint', ''), prefs.dockEnabled, v => updatePrefs({ dockEnabled: v })),
       toggleRow(tx('prefPrev', '保留上一轮任务大纲'), tx('prefPrevHint', ''), prefs.showPrevious, v => updatePrefs({ showPrevious: v })),
       toggleRow(tx('prefAutoGroup', '长动作清单自动归组'), tx('prefAutoGroupHint', ''), prefs.autoGroupActions, v => updatePrefs({ autoGroupActions: v })),

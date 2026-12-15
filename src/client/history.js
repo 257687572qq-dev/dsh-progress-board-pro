@@ -139,6 +139,7 @@ function selectChatSignal(snapshot) {
     if (!store || typeof store.values !== 'function') return ''
     // Keep only the most recent candidates even for long, out-of-order chat stores.
     const results = []
+    const tools = []
     const writes = []
     const subagentCalls = []
     let latestUserSeq = -Infinity
@@ -150,6 +151,7 @@ function selectChatSignal(snapshot) {
       if (node.kind === 'tool-call' && node.data && node.data.root) {
         const root = node.data.root
         const toolName = String(root.name || '')
+        if (root.phase==='start' && toolName && seq>latestUserSeq) tools.push({seq,name:toolName})
         if (root.kind === 'tool-result' && seq > latestUserSeq) results.push({seq, end:root.seq ?? seq, root})
         const raw = typeof root.argsRaw === 'string'
           ? root.argsRaw
@@ -193,6 +195,7 @@ function selectChatSignal(snapshot) {
         title: extractSubagentTitleFromRaw(raw) || (preferChinese() ? '协作子任务' : 'Subagent task'),
       }))
     return JSON.stringify({
+      tools: Number.isFinite(latestUserSeq)?tools.filter(x=>x.seq>latestUserSeq).slice(-6).map(x=>x.name):[],
       evidence: collectEvidence(results,latestUserSeq),
       turnSeq: Number.isFinite(latestUserSeq) ? latestUserSeq : null,
       latestPlanRaw,
@@ -249,6 +252,7 @@ function parseChatSignal(signalStr, cacheRef) {
       : EMPTY
     value = {
       latestPlan,
+      tools: parsed.tools,
       evidence: parsed.evidence,
       turnSeq: parsed.turnSeq,
       historyRounds: historyRounds.length > 0 ? historyRounds : EMPTY,
