@@ -2,6 +2,22 @@
  * Surface 1: Composer Dock (`ProgressBoard`) — Lightweight Outline Radar
  * ===================================================================== */
 
+function turnClock(view) {
+  if(view.stale||!view.total)return null
+  const exact=Number.isFinite(view.monitor?.elapsedMs)
+  if(!exact&&!view.elapsedMs)return null
+  const seconds=Math.floor(view.elapsedMs/1000)
+  const pad=n=>String(n).padStart(2,'0')
+  const hours=Math.floor(seconds/3600)
+  const clock=(hours?hours+':':'')+pad(Math.floor(seconds/60)%60)+':'+pad(seconds%60)
+  const label=!exact?tr('已观察','Observed'):view.running?tr('已用时','Elapsed'):tr('总用时','Total')
+  return h('span',{className:'pb-clock',title:label+' '+clock},
+    h('svg',{width:13,height:13,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.3,'aria-hidden':true},
+      h('circle',{cx:8,cy:8,r:6.4}),h('path',{d:'M8 4.4V8l2.6 1.6',strokeLinecap:'round',strokeLinejoin:'round'})),
+    h('span',{className:'pb-clock-label'},label),
+    h('time',{dateTime:'PT'+view.elapsedMs/1000+'S'},seconds?clock:'<1s'))
+}
+
 function ProgressBoard(props) {
   const t = makeT(props)
   const [prefs] = useClientPrefs()
@@ -135,10 +151,12 @@ function ProgressBoard(props) {
     stale ? h('span', { className: 'pb-stale' }, t('previous')) : null,
     h('span', {
       className: 'pb-count',
+      'data-count-only': String(summary===done+'/'+total),
       'aria-live': 'polite',
       'aria-atomic': 'true',
     }, summary),
     total > 0 ? h('span', { className: 'pb-percent' }, percent + '%') : null,
+    turnClock(view),
     h('span', { className: 'pb-chev' }, h(ChevronGlyph, { open }))),
   openSidebarButton,
   copyButton)

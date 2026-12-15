@@ -384,7 +384,7 @@ export function buildProgressAnchor(sessionId, state, todos, nowMs = Date.now())
       todoTotal: total,
     },
     subagents,
-    monitor: monitorView(state?.monitor, !stopped),
+    monitor: monitorView(state?.monitor, !stopped, nowMs),
     agents: subList.slice(-8).map(s => ({id:s.callId,status:s.status,elapsedMs:Math.max(0,(s.endedAt||nowMs)-s.startedAt)})),
     userEdits: [],
     persistent: false,

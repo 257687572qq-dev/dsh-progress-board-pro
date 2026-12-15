@@ -948,12 +948,16 @@ window.__ModuleLoader__.load({
       useEffect(()=>{
         if (!enabled) {set(null);return}
         let timer
-        const stop=subscribeBoard(id,value=>set({id,turn,running,value}))
+        const stop=subscribeBoard(id,value=>set({id,turn,running,value,received:Date.now()}))
         if (id&&!running) timer=setTimeout(stop,5200)
         return ()=>{clearTimeout(timer);stop()}
       },[id,enabled,running,turn])
       if (!enabled||sample?.id!==id||sample.turn!==turn||sample.running!==running) return null
-      return !id||sample.value?.monitor?.running===running ? sample.value : null
+      if (!id) return sample.value
+      const m=sample.value?.monitor
+      if (m?.running!==running) return null
+      if (!running||!Number.isFinite(m.elapsedMs)) return sample.value
+      return {...sample.value,monitor:{...m,elapsedMs:m.elapsedMs+Math.max(0,Date.now()-sample.received)}}
     }
 
     function activityLabel(m) {
@@ -1609,7 +1613,7 @@ window.__ModuleLoader__.load({
       const turn = chatInfo.turnSeq ?? null
       // Session and turn changes must invalidate a buffered projection BEFORE
       // rendering. A previous plan is never the active plan of a new turn.
-      const liveAnchor=useMonitor(sessionKey,!!sessionKey&&!blank&&!sessionKey.startsWith('draft:')&&(!!props.panel||(running&&effectivePrefs.dockEnabled)),running,turn)
+      const liveAnchor=useMonitor(sessionKey,!!sessionKey&&!blank&&!sessionKey.startsWith('draft:')&&(!!props.panel||effectivePrefs.dockEnabled),running,turn)
       const monitor=liveAnchor?.monitor
       const context=props.useProjection('contextPressure')
       const used=context?.projectedTokens??context?.pressureTokens
@@ -1795,7 +1799,7 @@ window.__ModuleLoader__.load({
         mode,
         isSingleMode,
         percent,
-        elapsedMs,
+        elapsedMs:!stale&&Number.isFinite(monitor?.elapsedMs)?monitor.elapsedMs:elapsedMs,
         etaMs,
         etaOverrun,
         history,
@@ -2162,6 +2166,7 @@ window.__ModuleLoader__.load({
 
     const CSS = `
 .pb-root {
+  container-type: inline-size;
   box-sizing: border-box;
   flex: none;
   overflow: hidden;
@@ -2225,7 +2230,7 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary);
 }
 .pb-count {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-secondary);
@@ -2266,6 +2271,49 @@ window.__ModuleLoader__.load({
   line-height: 16px;
   font-weight: 500;
   white-space: nowrap;
+}
+.pb-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding-left: 6px;
+  flex: none;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.pb-clock time {
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.pb-percent::before {
+  content: '·';
+  margin-right: 7px;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 400;
+}
+.pb-toggle > .pb-chev { margin-left: auto; }
+.pb-clock + .pb-chev { margin-left: 2px; }
+@container (max-width: 410px) {
+  .pb-head,.pb-toggle { gap:5px; }
+  .pb-clock-label,.pb-single-pill,.pb-percent::before { display:none; }
+}
+@container (max-width: 330px) {
+  .pb-head { padding-inline:6px; gap:2px; }
+  .pb-toggle .pb-lead,.pb-clock svg { display:none; }
+  .pb-toggle { gap:4px; }
+  .pb-clock { padding:0; }
+}
+@container (max-width: 280px) {
+  .pb-toggle .pb-count[data-count-only="true"] { display:none; }
+  .pb-toggle .pb-title, .pb-toggle .pb-percent, .pb-clock time { font-size:12px; }
+  .pb-toggle .pb-title { max-width:54px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .pb-toggle .pb-stale { padding-inline:2px; }
+  .pb-toggle { gap:3px; }
+  .pb-copy { width:20px; }
 }
 .pb-chev {
   display: grid;
@@ -3164,6 +3212,22 @@ window.__ModuleLoader__.load({
      * Surface 1: Composer Dock (`ProgressBoard`) — Lightweight Outline Radar
      * ===================================================================== */
 
+    function turnClock(view) {
+      if(view.stale||!view.total)return null
+      const exact=Number.isFinite(view.monitor?.elapsedMs)
+      if(!exact&&!view.elapsedMs)return null
+      const seconds=Math.floor(view.elapsedMs/1000)
+      const pad=n=>String(n).padStart(2,'0')
+      const hours=Math.floor(seconds/3600)
+      const clock=(hours?hours+':':'')+pad(Math.floor(seconds/60)%60)+':'+pad(seconds%60)
+      const label=!exact?tr('已观察','Observed'):view.running?tr('已用时','Elapsed'):tr('总用时','Total')
+      return h('span',{className:'pb-clock',title:label+' '+clock},
+        h('svg',{width:13,height:13,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.3,'aria-hidden':true},
+          h('circle',{cx:8,cy:8,r:6.4}),h('path',{d:'M8 4.4V8l2.6 1.6',strokeLinecap:'round',strokeLinejoin:'round'})),
+        h('span',{className:'pb-clock-label'},label),
+        h('time',{dateTime:'PT'+view.elapsedMs/1000+'S'},seconds?clock:'<1s'))
+    }
+
     function ProgressBoard(props) {
       const t = makeT(props)
       const [prefs] = useClientPrefs()
@@ -3297,10 +3361,12 @@ window.__ModuleLoader__.load({
         stale ? h('span', { className: 'pb-stale' }, t('previous')) : null,
         h('span', {
           className: 'pb-count',
+          'data-count-only': String(summary===done+'/'+total),
           'aria-live': 'polite',
           'aria-atomic': 'true',
         }, summary),
         total > 0 ? h('span', { className: 'pb-percent' }, percent + '%') : null,
+        turnClock(view),
         h('span', { className: 'pb-chev' }, h(ChevronGlyph, { open }))),
       openSidebarButton,
       copyButton)

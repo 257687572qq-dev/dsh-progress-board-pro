@@ -1,6 +1,6 @@
 // Per-turn counters only. Never retain command arguments, prompts or stream text.
 export function monitorState() {
-  return { approvals:new Set(), tools:new Map(), calls:0, retries:0, last:null,
+  return { started:0, ended:0, approvals:new Set(), tools:new Map(), calls:0, retries:0, last:null,
     input:0, output:0, cached:0, sampled:0, price:0, unpriced:0, requestAt:0, perStep:[], missingCache:0, activityAt:0 }
 }
 
@@ -46,7 +46,8 @@ export function monitorEvent(m, type, d, at) {
   switch(type) {
     case 'approval/asked': m.approvals.add(d.id); break
     case 'approval/decided': m.approvals.delete(d.id); break
-    case 'turn/end': m.tools.clear(); m.approvals.clear(); break
+    case 'turn/start': m.started=at; break
+    case 'turn/end': m.ended=at; m.tools.clear(); m.approvals.clear(); break
     case 'tool/call':
       m.calls++
       if (d.callId != null) m.tools.set(String(d.callId), String(d.name || '').slice(0,64))
@@ -78,15 +79,16 @@ export function monitorEvent(m, type, d, at) {
       m.last=row
       break
     }
-    case 'step/end': case 'todo/write': case 'turn/start': break
+    case 'step/end': case 'todo/write': break
     default: return
   }
   m.activityAt=at
 }
 
-export function monitorView(m, running) {
+export function monitorView(m, running, now=Date.now()) {
   if (!m) return null
-  return { running, approval:running && m.approvals.size>0,
+  const end=running?now:m.ended
+  return { running, elapsedMs:m.started>0&&end>=m.started?end-m.started:null, approval:running && m.approvals.size>0,
     tools:running ? Array.from(m.tools.values()).slice(-6) : [],
     calls:m.calls,retries:m.retries,activityAt:m.activityAt,
     usage:m.sampled ? {input:m.input,output:m.output,cached:m.missingCache?null:m.cached,

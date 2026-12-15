@@ -49,12 +49,16 @@ function useMonitor(id,enabled,running,turn) {
   useEffect(()=>{
     if (!enabled) {set(null);return}
     let timer
-    const stop=subscribeBoard(id,value=>set({id,turn,running,value}))
+    const stop=subscribeBoard(id,value=>set({id,turn,running,value,received:Date.now()}))
     if (id&&!running) timer=setTimeout(stop,5200)
     return ()=>{clearTimeout(timer);stop()}
   },[id,enabled,running,turn])
   if (!enabled||sample?.id!==id||sample.turn!==turn||sample.running!==running) return null
-  return !id||sample.value?.monitor?.running===running ? sample.value : null
+  if (!id) return sample.value
+  const m=sample.value?.monitor
+  if (m?.running!==running) return null
+  if (!running||!Number.isFinite(m.elapsedMs)) return sample.value
+  return {...sample.value,monitor:{...m,elapsedMs:m.elapsedMs+Math.max(0,Date.now()-sample.received)}}
 }
 
 function activityLabel(m) {

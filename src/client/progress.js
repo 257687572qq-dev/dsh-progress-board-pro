@@ -39,7 +39,7 @@ function useWorkProgress(props, t, prefs) {
   const turn = chatInfo.turnSeq ?? null
   // Session and turn changes must invalidate a buffered projection BEFORE
   // rendering. A previous plan is never the active plan of a new turn.
-  const liveAnchor=useMonitor(sessionKey,!!sessionKey&&!blank&&!sessionKey.startsWith('draft:')&&(!!props.panel||(running&&effectivePrefs.dockEnabled)),running,turn)
+  const liveAnchor=useMonitor(sessionKey,!!sessionKey&&!blank&&!sessionKey.startsWith('draft:')&&(!!props.panel||effectivePrefs.dockEnabled),running,turn)
   const monitor=liveAnchor?.monitor
   const context=props.useProjection('contextPressure')
   const used=context?.projectedTokens??context?.pressureTokens
@@ -225,7 +225,7 @@ function useWorkProgress(props, t, prefs) {
     mode,
     isSingleMode,
     percent,
-    elapsedMs,
+    elapsedMs:!stale&&Number.isFinite(monitor?.elapsedMs)?monitor.elapsedMs:elapsedMs,
     etaMs,
     etaOverrun,
     history,
